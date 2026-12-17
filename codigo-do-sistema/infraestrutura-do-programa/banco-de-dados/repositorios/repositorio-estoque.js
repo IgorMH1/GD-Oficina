@@ -82,7 +82,7 @@ export function createInventoryRepository(db) {
 
       if (searchTerm) {
         conditions.push('p.search_text LIKE ?');
-        params.push(`%${searchTerm}\%`); }  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+        params.push(`%${searchTerm}%`); }  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
       const rows = await sql.all(
         `
         ${baseSelect}${whereClause}
