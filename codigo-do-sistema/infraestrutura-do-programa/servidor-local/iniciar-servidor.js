@@ -5,8 +5,8 @@ import { openDatabase } from '../banco-de-dados/conexao-sqlite.js';
 import { runMigrations } from '../banco-de-dados/aplicador-de-tabelas.js';
 import { createServer } from './servidor-api.js';
 
-const HOST = '127.0.0.1';
-const PORT = Number(process.env.OFICINA_PORT || 3456);
+const HOST = process.env.OFICINA_HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
+const PORT = Number(process.env.PORT || process.env.OFICINA_PORT || 3456);
 
 async function bootstrap() {
   const paths = resolveAppPaths();

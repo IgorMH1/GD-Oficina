@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import Fastify from 'fastify';
@@ -27,12 +28,54 @@ import { registerInventoryRoutes } from './rotas/rotas-estoque.js';
 import { registerServiceOrderRoutes } from './rotas/rotas-ordens-de-servico.js';
 import { registerDashboardAndBackupRoutes } from './rotas/rotas-painel-e-backup.js';
 
+
 const APP_VERSION = '1.2.0';
+
+function safeCompare(a, b) {
+  const bufA = Buffer.from(String(a || ''));
+  const bufB = Buffer.from(String(b || ''));
+  if (bufA.length !== bufB.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 export function createServer({ db, paths, staticDir, loggerInstance } = {}) {
   const app = Fastify(loggerInstance ? { loggerInstance } : { logger: false });
 
   registerErrorHandler(app);
+
+  const authPassword = process.env.OFICINA_PASSWORD || '';
+  const authUser = process.env.OFICINA_USER || 'oficina';
+
+  if (authPassword) {
+    app.addHook('onRequest', async (request, reply) => {
+      if (request.url === '/api/v1/health') {
+        return;
+      }
+
+      const header = request.headers.authorization || '';
+      if (header.startsWith('Basic ')) {
+        const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
+        const sepIndex = decoded.indexOf(':');
+        if (sepIndex !== -1) {
+          const user = decoded.slice(0, sepIndex);
+          const pass = decoded.slice(sepIndex + 1);
+          if (safeCompare(user, authUser) && safeCompare(pass, authPassword)) {
+            return;
+          }
+        }
+      }
+
+      reply.header('WWW-Authenticate', 'Basic realm="GD-Oficina"');
+      return reply.status(401).send({
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Acesso restrito. Informe usuário e senha da oficina.'
+        }
+      });
+    });
+  }
 
   const backupService = createBackupService({
     getActiveDb: () => db,
