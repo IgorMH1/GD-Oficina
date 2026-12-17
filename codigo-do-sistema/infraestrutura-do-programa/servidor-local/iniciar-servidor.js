@@ -2,6 +2,7 @@ import path from 'node:path';
 import pino from 'pino';
 import { resolveAppPaths } from '../configuracao/caminhos-das-pastas.js';
 import { openDatabase } from '../banco-de-dados/conexao-sqlite.js';
+import { createPostgresDatabase } from '../banco-de-dados/conexao-postgres.js';
 import { runMigrations } from '../banco-de-dados/aplicador-de-tabelas.js';
 import { createServer } from './servidor-api.js';
 
@@ -17,15 +18,24 @@ async function bootstrap() {
     pino.destination({ dest: logFilePath, mkdir: true, sync: true })
   );
 
-  const db = openDatabase(paths.dbPath);
-  const migrationResult = runMigrations(db, {
-    emergencyBackupsDir: paths.emergencyBackupsDir
-  });
+  const usePostgres = Boolean(process.env.DATABASE_URL);
+  let db;
 
-  logger.info(
-    { dbPath: paths.dbPath, appliedVersions: migrationResult.appliedVersions },
-    'Database initialized'
-  );
+  if (usePostgres) {
+    db = createPostgresDatabase(process.env.DATABASE_URL);
+    await db.get('SELECT 1 AS ok');
+    logger.info({ engine: 'postgres' }, 'Connected to Supabase PostgreSQL');
+  } else {
+    db = openDatabase(paths.dbPath);
+    const migrationResult = runMigrations(db, {
+      emergencyBackupsDir: paths.emergencyBackupsDir
+    });
+
+    logger.info(
+      { engine: 'sqlite', dbPath: paths.dbPath, appliedVersions: migrationResult.appliedVersions },
+      'Database initialized'
+    );
+  }
 
   const app = createServer({
     db,
@@ -34,14 +44,15 @@ async function bootstrap() {
     loggerInstance: logger
   });
 
-  // Backup automático diário silencioso com rotação de 7 dias
-  const autoBackupResult = app.backupService.ensureDailyAutoBackup();
-  logger.info(autoBackupResult, 'Daily automatic backup check finished');
+  if (!usePostgres) {
+    const autoBackupResult = app.backupService.ensureDailyAutoBackup();
+    logger.info(autoBackupResult, 'Daily automatic backup check finished');
+  }
 
   const shutdown = async (signal) => {
     logger.info({ signal }, 'Shutting down server');
     await app.close();
-    db.close();
+    await db.close();
     process.exit(0);
   };
 
@@ -49,7 +60,7 @@ async function bootstrap() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 
   await app.listen({ host: HOST, port: PORT });
-  logger.info({ host: HOST, port: PORT }, 'Local workshop server listening');
+  logger.info({ host: HOST, port: PORT, engine: usePostgres ? 'postgres' : 'sqlite' }, 'Server listening');
 }
 
 bootstrap().catch((error) => {

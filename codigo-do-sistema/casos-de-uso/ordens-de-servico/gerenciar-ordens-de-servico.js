@@ -19,7 +19,7 @@ import {
   validateOrderPatchInput,
   validatePartItemInput
 } from '../../regras-da-oficina/validadores/validador-ordem-de-servico.js';
-import { runInTransaction } from '../../infraestrutura-do-programa/banco-de-dados/conexao-sqlite.js';
+import { runTransaction } from '../../infraestrutura-do-programa/banco-de-dados/executor-sql.js';
 
 function formatOrderTag(orderNumber) {
   return `OS #${String(orderNumber).padStart(4, '0')}`;
@@ -32,15 +32,15 @@ export function createServiceOrderUseCases({
   vehicleRepo,
   inventoryRepo
 }) {
-  function recalculateAndPersistTotals(orderId, discountCents, now) {
-    const laborItems = serviceOrderRepo.listLaborItems(orderId);
-    const partItems = serviceOrderRepo.listPartItems(orderId);
+  async function recalculateAndPersistTotals(orderId, discountCents, now) {
+    const laborItems = await serviceOrderRepo.listLaborItems(orderId);
+    const partItems = await serviceOrderRepo.listPartItems(orderId);
     const totals = calculateOrderTotalCents({ laborItems, partItems, discountCents });
-    const updatedOrder = serviceOrderRepo.updateTotal(orderId, totals.totalCents, now);
+    const updatedOrder = await serviceOrderRepo.updateTotal(orderId, totals.totalCents, now);
     return { order: updatedOrder, totals };
   }
 
-  function assertSufficientStockForItems(itemsToDeduct, allowZeroStockOverride) {
+  async function assertSufficientStockForItems(itemsToDeduct, allowZeroStockOverride) {
     if (allowZeroStockOverride || itemsToDeduct.length === 0) {
       return;
     }
@@ -53,7 +53,7 @@ export function createServiceOrderUseCases({
 
     const insufficientItems = [];
     for (const [inventoryPartId, requestedQuantity] of requestedByPartId.entries()) {
-      const part = inventoryRepo.findById(inventoryPartId);
+      const part = await inventoryRepo.findById(inventoryPartId);
       if (!part) {
         throw new NotFoundError('Peça vinculada não foi encontrada no estoque.');
       }
@@ -77,8 +77,8 @@ export function createServiceOrderUseCases({
     }
   }
 
-  function deductSingleStockItem(order, partItem, now) {
-    const part = inventoryRepo.findById(partItem.inventoryPartId);
+  async function deductSingleStockItem(order, partItem, now) {
+    const part = await inventoryRepo.findById(partItem.inventoryPartId);
     if (!part) {
       throw new NotFoundError('Peça vinculada não foi encontrada no estoque.');
     }
@@ -86,19 +86,19 @@ export function createServiceOrderUseCases({
     const hadInsufficientBalance = part.quantityOnHand < partItem.quantity;
     const nextQuantity = Math.max(0, part.quantityOnHand - partItem.quantity);
 
-    inventoryRepo.updateBalance(part.id, {
+    await inventoryRepo.updateBalance(part.id, {
       quantityOnHand: nextQuantity,
       costPriceCents: part.costPriceCents,
       updatedAt: now
     });
 
-    serviceOrderRepo.setPartItemDeducted(partItem.id, true);
+    await serviceOrderRepo.setPartItemDeducted(partItem.id, true);
 
     const reason = hadInsufficientBalance
       ? `Uso na ${formatOrderTag(order.orderNumber)} (Ajuste pendente: saldo zerado no sistema)`
       : `Uso na ${formatOrderTag(order.orderNumber)}`;
 
-    inventoryRepo.recordMovement({
+    await inventoryRepo.recordMovement({
       id: generateId(),
       inventoryPartId: part.id,
       serviceOrderId: order.id,
@@ -117,22 +117,22 @@ export function createServiceOrderUseCases({
     };
   }
 
-  function returnSingleStockItem(order, partItem, reasonPrefix, now) {
-    const part = inventoryRepo.findById(partItem.inventoryPartId);
+  async function returnSingleStockItem(order, partItem, reasonPrefix, now) {
+    const part = await inventoryRepo.findById(partItem.inventoryPartId);
     if (!part) {
       return null;
     }
 
     const nextQuantity = part.quantityOnHand + partItem.quantity;
-    inventoryRepo.updateBalance(part.id, {
+    await inventoryRepo.updateBalance(part.id, {
       quantityOnHand: nextQuantity,
       costPriceCents: part.costPriceCents,
       updatedAt: now
     });
 
-    serviceOrderRepo.setPartItemDeducted(partItem.id, false);
+    await serviceOrderRepo.setPartItemDeducted(partItem.id, false);
 
-    inventoryRepo.recordMovement({
+    await inventoryRepo.recordMovement({
       id: generateId(),
       inventoryPartId: part.id,
       serviceOrderId: order.id,
@@ -152,40 +152,40 @@ export function createServiceOrderUseCases({
   }
 
   return {
-    listOrders({ statusGroup = 'open', q = '' } = {}) {
+    async listOrders({ statusGroup = 'open', q = '' } = {}) {
       const searchTerm = buildSearchText(q);
-      const orders = serviceOrderRepo.list({ statusGroup, searchTerm });
-      const counts = serviceOrderRepo.getStatusGroupCounts();
+      const orders = await serviceOrderRepo.list({ statusGroup, searchTerm });
+      const counts = await serviceOrderRepo.getStatusGroupCounts();
       return { orders, counts };
     },
 
-    getOrderDetails(orderId) {
-      const order = serviceOrderRepo.findById(orderId);
+    async getOrderDetails(orderId) {
+      const order = await serviceOrderRepo.findById(orderId);
       if (!order) {
         throw new NotFoundError('Ordem de serviço não encontrada.');
       }
 
-      const laborItems = serviceOrderRepo.listLaborItems(orderId);
-      const partItems = serviceOrderRepo.listPartItems(orderId);
+      const laborItems = await serviceOrderRepo.listLaborItems(orderId);
+      const partItems = await serviceOrderRepo.listPartItems(orderId);
       const totals = calculateOrderTotalCents({
         laborItems,
         partItems,
         discountCents: order.discountCents
       });
-      const workshopSettings = serviceOrderRepo.getWorkshopSettings();
+      const workshopSettings = await serviceOrderRepo.getWorkshopSettings();
 
       return { order, laborItems, partItems, totals, workshopSettings };
     },
 
-    openOrder(input) {
+    async openOrder(input) {
       const validatedOrder = validateCreateOrderInput(input);
 
-      return runInTransaction(db, () => {
+      return runTransaction(db, async () => {
         const now = new Date().toISOString();
         let targetVehicle = null;
 
         if (input?.vehicleId) {
-          targetVehicle = vehicleRepo.findById(input.vehicleId);
+          targetVehicle = await vehicleRepo.findById(input.vehicleId);
           if (!targetVehicle) {
             throw new NotFoundError('Veículo selecionado não foi encontrado.');
           }
@@ -204,7 +204,9 @@ export function createServiceOrderUseCases({
           });
 
           if (validatedVehicle.plateNormalized) {
-            const duplicate = vehicleRepo.findByPlateNormalized(validatedVehicle.plateNormalized);
+            const duplicate = await vehicleRepo.findByPlateNormalized(
+              validatedVehicle.plateNormalized
+            );
             if (duplicate) {
               throw new ConflictError(
                 'DUPLICATE_PLATE',
@@ -219,14 +221,14 @@ export function createServiceOrderUseCases({
             }
           }
 
-          const createdCustomer = customerRepo.create({
+          const createdCustomer = await customerRepo.create({
             id: generateId(),
             ...validatedCustomer,
             createdAt: now,
             updatedAt: now
           });
 
-          targetVehicle = vehicleRepo.create({
+          targetVehicle = await vehicleRepo.create({
             id: generateId(),
             customerId: createdCustomer.id,
             ...validatedVehicle,
@@ -241,11 +243,15 @@ export function createServiceOrderUseCases({
         }
 
         if (validatedOrder.entryMileageKm !== null) {
-          serviceOrderRepo.syncVehicleMileage(targetVehicle.id, validatedOrder.entryMileageKm, now);
+          await serviceOrderRepo.syncVehicleMileage(
+            targetVehicle.id,
+            validatedOrder.entryMileageKm,
+            now
+          );
         }
 
-        const orderNumber = serviceOrderRepo.getNextOrderNumber();
-        const createdOrder = serviceOrderRepo.create({
+        const orderNumber = await serviceOrderRepo.getNextOrderNumber();
+        const createdOrder = await serviceOrderRepo.create({
           id: generateId(),
           orderNumber,
           customerId: targetVehicle.customerId,
@@ -264,9 +270,9 @@ export function createServiceOrderUseCases({
       });
     },
 
-    updateOrder(orderId, input) {
-      return runInTransaction(db, () => {
-        const existing = serviceOrderRepo.findById(orderId);
+    async updateOrder(orderId, input) {
+      return runTransaction(db, async () => {
+        const existing = await serviceOrderRepo.findById(orderId);
         if (!existing) {
           throw new NotFoundError('Ordem de serviço não encontrada.');
         }
@@ -275,8 +281,8 @@ export function createServiceOrderUseCases({
         const validated = validateOrderPatchInput(input, existing);
         const now = new Date().toISOString();
 
-        const laborItems = serviceOrderRepo.listLaborItems(orderId);
-        const partItems = serviceOrderRepo.listPartItems(orderId);
+        const laborItems = await serviceOrderRepo.listLaborItems(orderId);
+        const partItems = await serviceOrderRepo.listPartItems(orderId);
         const totals = calculateOrderTotalCents({
           laborItems,
           partItems,
@@ -284,10 +290,14 @@ export function createServiceOrderUseCases({
         });
 
         if (validated.entryMileageKm !== null) {
-          serviceOrderRepo.syncVehicleMileage(existing.vehicleId, validated.entryMileageKm, now);
+          await serviceOrderRepo.syncVehicleMileage(
+            existing.vehicleId,
+            validated.entryMileageKm,
+            now
+          );
         }
 
-        const updatedOrder = serviceOrderRepo.updateFields(orderId, {
+        const updatedOrder = await serviceOrderRepo.updateFields(orderId, {
           ...validated,
           totalCents: totals.totalCents,
           updatedAt: now
@@ -297,16 +307,19 @@ export function createServiceOrderUseCases({
       });
     },
 
-    transitionStatus(orderId, { targetStatus, allowZeroStockOverride = false, returnPartItemIds = [] }) {
-      return runInTransaction(db, () => {
-        const order = serviceOrderRepo.findById(orderId);
+    async transitionStatus(
+      orderId,
+      { targetStatus, allowZeroStockOverride = false, returnPartItemIds = [] }
+    ) {
+      return runTransaction(db, async () => {
+        const order = await serviceOrderRepo.findById(orderId);
         if (!order) {
           throw new NotFoundError('Ordem de serviço não encontrada.');
         }
 
         assertValidStatusTransition(order.status, targetStatus);
         const now = new Date().toISOString();
-        const partItems = serviceOrderRepo.listPartItems(orderId);
+        const partItems = await serviceOrderRepo.listPartItems(orderId);
 
         const deductedItems = [];
         const returnedItems = [];
@@ -318,10 +331,10 @@ export function createServiceOrderUseCases({
             (item) => item.partSource === 'STOCK' && !item.stockDeducted
           );
 
-          assertSufficientStockForItems(pendingStockItems, Boolean(allowZeroStockOverride));
+          await assertSufficientStockForItems(pendingStockItems, Boolean(allowZeroStockOverride));
 
           for (const item of pendingStockItems) {
-            deductedItems.push(deductSingleStockItem(order, item, now));
+            deductedItems.push(await deductSingleStockItem(order, item, now));
           }
 
           if (pendingStockItems.length > 0 && !stockDeductedAt) {
@@ -339,7 +352,12 @@ export function createServiceOrderUseCases({
 
           for (const item of partItems) {
             if (item.partSource === 'STOCK' && item.stockDeducted && returnIdSet.has(item.id)) {
-              const returned = returnSingleStockItem(order, item, 'Devolução por cancelamento', now);
+              const returned = await returnSingleStockItem(
+                order,
+                item,
+                'Devolução por cancelamento',
+                now
+              );
               if (returned) {
                 returnedItems.push(returned);
               }
@@ -347,7 +365,7 @@ export function createServiceOrderUseCases({
           }
         }
 
-        const updatedOrder = serviceOrderRepo.updateStatus(orderId, {
+        const updatedOrder = await serviceOrderRepo.updateStatus(orderId, {
           status: targetStatus,
           stockDeductedAt,
           closedAt,
@@ -359,9 +377,9 @@ export function createServiceOrderUseCases({
       });
     },
 
-    reopenOrder(orderId, { reason = '' } = {}) {
-      return runInTransaction(db, () => {
-        const order = serviceOrderRepo.findById(orderId);
+    async reopenOrder(orderId, { reason = '' } = {}) {
+      return runTransaction(db, async () => {
+        const order = await serviceOrderRepo.findById(orderId);
         if (!order) {
           throw new NotFoundError('Ordem de serviço não encontrada.');
         }
@@ -391,11 +409,11 @@ export function createServiceOrderUseCases({
       });
     },
 
-    addLaborItem(orderId, input) {
+    async addLaborItem(orderId, input) {
       const validated = validateLaborItemInput(input);
 
-      return runInTransaction(db, () => {
-        const order = serviceOrderRepo.findById(orderId);
+      return runTransaction(db, async () => {
+        const order = await serviceOrderRepo.findById(orderId);
         if (!order) {
           throw new NotFoundError('Ordem de serviço não encontrada.');
         }
@@ -403,7 +421,7 @@ export function createServiceOrderUseCases({
         assertOrderIsEditable(order.status);
         const now = new Date().toISOString();
 
-        const item = serviceOrderRepo.addLaborItem({
+        const item = await serviceOrderRepo.addLaborItem({
           id: generateId(),
           serviceOrderId: orderId,
           description: validated.description,
@@ -411,37 +429,37 @@ export function createServiceOrderUseCases({
           createdAt: now
         });
 
-        const { totals } = recalculateAndPersistTotals(orderId, order.discountCents, now);
+        const { totals } = await recalculateAndPersistTotals(orderId, order.discountCents, now);
         return { item, totals };
       });
     },
 
-    removeLaborItem(orderId, itemId) {
-      return runInTransaction(db, () => {
-        const order = serviceOrderRepo.findById(orderId);
+    async removeLaborItem(orderId, itemId) {
+      return runTransaction(db, async () => {
+        const order = await serviceOrderRepo.findById(orderId);
         if (!order) {
           throw new NotFoundError('Ordem de serviço não encontrada.');
         }
 
         assertOrderIsEditable(order.status);
-        const existingItem = serviceOrderRepo.findLaborItem(orderId, itemId);
+        const existingItem = await serviceOrderRepo.findLaborItem(orderId, itemId);
         if (!existingItem) {
           throw new NotFoundError('Item de mão de obra não encontrado.');
         }
 
         const now = new Date().toISOString();
-        serviceOrderRepo.deleteLaborItem(orderId, itemId);
-        const { totals } = recalculateAndPersistTotals(orderId, order.discountCents, now);
+        await serviceOrderRepo.deleteLaborItem(orderId, itemId);
+        const { totals } = await recalculateAndPersistTotals(orderId, order.discountCents, now);
         return { totals };
       });
     },
 
-    addPartItem(orderId, input) {
+    async addPartItem(orderId, input) {
       const validated = validatePartItemInput(input);
       const allowZeroStockOverride = Boolean(input?.allowZeroStockOverride);
 
-      return runInTransaction(db, () => {
-        const order = serviceOrderRepo.findById(orderId);
+      return runTransaction(db, async () => {
+        const order = await serviceOrderRepo.findById(orderId);
         if (!order) {
           throw new NotFoundError('Ordem de serviço não encontrada.');
         }
@@ -454,7 +472,7 @@ export function createServiceOrderUseCases({
         let unitPriceCents = validated.unitPriceCents ?? 0;
 
         if (validated.partSource === 'STOCK') {
-          const inventoryPart = inventoryRepo.findById(validated.inventoryPartId);
+          const inventoryPart = await inventoryRepo.findById(validated.inventoryPartId);
           if (!inventoryPart) {
             throw new NotFoundError('Peça selecionada não foi encontrada no estoque.');
           }
@@ -471,13 +489,13 @@ export function createServiceOrderUseCases({
           validated.partSource === 'STOCK' && isStockDeductingStatus(order.status);
 
         if (shouldDeductImmediately) {
-          assertSufficientStockForItems(
+          await assertSufficientStockForItems(
             [{ inventoryPartId: validated.inventoryPartId, quantity: validated.quantity }],
             allowZeroStockOverride
           );
         }
 
-        const item = serviceOrderRepo.addPartItem({
+        const item = await serviceOrderRepo.addPartItem({
           id: generateId(),
           serviceOrderId: orderId,
           inventoryPartId: validated.inventoryPartId,
@@ -492,11 +510,11 @@ export function createServiceOrderUseCases({
         });
 
         if (shouldDeductImmediately) {
-          deductSingleStockItem(order, item, now);
+          await deductSingleStockItem(order, item, now);
           item.stockDeducted = true;
 
           if (!order.stockDeductedAt) {
-            serviceOrderRepo.updateStatus(orderId, {
+            await serviceOrderRepo.updateStatus(orderId, {
               status: order.status,
               stockDeductedAt: now,
               closedAt: order.closedAt,
@@ -506,20 +524,20 @@ export function createServiceOrderUseCases({
           }
         }
 
-        const { totals } = recalculateAndPersistTotals(orderId, order.discountCents, now);
+        const { totals } = await recalculateAndPersistTotals(orderId, order.discountCents, now);
         return { item, totals };
       });
     },
 
-    removePartItem(orderId, itemId, { returnToStock = false } = {}) {
-      return runInTransaction(db, () => {
-        const order = serviceOrderRepo.findById(orderId);
+    async removePartItem(orderId, itemId, { returnToStock = false } = {}) {
+      return runTransaction(db, async () => {
+        const order = await serviceOrderRepo.findById(orderId);
         if (!order) {
           throw new NotFoundError('Ordem de serviço não encontrada.');
         }
 
         assertOrderIsEditable(order.status);
-        const existingItem = serviceOrderRepo.findPartItem(orderId, itemId);
+        const existingItem = await serviceOrderRepo.findPartItem(orderId, itemId);
         if (!existingItem) {
           throw new NotFoundError('Peça não encontrada nesta ordem de serviço.');
         }
@@ -527,11 +545,11 @@ export function createServiceOrderUseCases({
         const now = new Date().toISOString();
 
         if (existingItem.partSource === 'STOCK' && existingItem.stockDeducted && returnToStock) {
-          returnSingleStockItem(order, existingItem, 'Devolução por remoção de peça', now);
+          await returnSingleStockItem(order, existingItem, 'Devolução por remoção de peça', now);
         }
 
-        serviceOrderRepo.deletePartItem(orderId, itemId);
-        const { totals } = recalculateAndPersistTotals(orderId, order.discountCents, now);
+        await serviceOrderRepo.deletePartItem(orderId, itemId);
+        const { totals } = await recalculateAndPersistTotals(orderId, order.discountCents, now);
         return { totals };
       });
     }

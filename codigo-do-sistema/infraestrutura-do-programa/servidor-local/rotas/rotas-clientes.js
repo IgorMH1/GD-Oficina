@@ -2,7 +2,7 @@ export function registerCustomerRoutes(app, customerUseCases) {
   app.get('/api/v1/customers', async (request) => {
     const q = request.query?.q || '';
     const includeArchived = request.query?.includeArchived === 'true';
-    const customers = customerUseCases.listCustomers({ q, includeArchived });
+    const customers = await customerUseCases.listCustomers({ q, includeArchived });
     return { customers };
   });
 
@@ -11,23 +11,23 @@ export function registerCustomerRoutes(app, customerUseCases) {
   });
 
   app.post('/api/v1/customers', async (request, reply) => {
-    const customer = customerUseCases.createCustomer(request.body || {});
+    const customer = await customerUseCases.createCustomer(request.body || {});
     return reply.status(201).send({ customer });
   });
 
   app.patch('/api/v1/customers/:id', async (request) => {
-    const customer = customerUseCases.updateCustomer(request.params.id, request.body || {});
+    const customer = await customerUseCases.updateCustomer(request.params.id, request.body || {});
     return { customer };
   });
 
   app.post('/api/v1/customers/:id/archive', async (request) => {
     const archived = request.body?.archived !== false;
-    const customer = customerUseCases.archiveCustomer(request.params.id, archived);
+    const customer = await customerUseCases.archiveCustomer(request.params.id, archived);
     return { customer };
   });
 
   app.delete('/api/v1/customers/:id', async (request, reply) => {
-    customerUseCases.deleteCustomer(request.params.id);
+    await customerUseCases.deleteCustomer(request.params.id);
     return reply.status(204).send();
   });
 }

@@ -5,44 +5,44 @@ import {
   validateInventoryPartInput,
   validateManualMovementInput
 } from '../../regras-da-oficina/validadores/validador-fornecedor-estoque.js';
-import { runInTransaction } from '../../infraestrutura-do-programa/banco-de-dados/conexao-sqlite.js';
+import { runTransaction } from '../../infraestrutura-do-programa/banco-de-dados/executor-sql.js';
 
 export function createInventoryUseCases({ db, inventoryRepo, supplierRepo }) {
-  function assertSupplierExists(supplierId) {
+  async function assertSupplierExists(supplierId) {
     if (!supplierId) {
       return;
     }
-    const supplier = supplierRepo.findById(supplierId);
+    const supplier = await supplierRepo.findById(supplierId);
     if (!supplier) {
       throw new NotFoundError('Fornecedor habitual selecionado não foi encontrado.');
     }
   }
 
   return {
-    listParts({ q = '', lowStockOnly = false, includeArchived = false } = {}) {
+    async listParts({ q = '', lowStockOnly = false, includeArchived = false } = {}) {
       const searchTerm = buildSearchText(q);
       return inventoryRepo.list({ searchTerm, lowStockOnly, includeArchived });
     },
 
-    getPartDetails(partId) {
-      const part = inventoryRepo.findById(partId);
+    async getPartDetails(partId) {
+      const part = await inventoryRepo.findById(partId);
       if (!part) {
         throw new NotFoundError('Peça não encontrada no estoque.');
       }
 
-      const movements = inventoryRepo.listMovements(partId);
+      const movements = await inventoryRepo.listMovements(partId);
       return { part, movements };
     },
 
-    createPart(input) {
+    async createPart(input) {
       const validated = validateInventoryPartInput(input, { isUpdate: false });
-      assertSupplierExists(validated.preferredSupplierId);
+      await assertSupplierExists(validated.preferredSupplierId);
 
-      return runInTransaction(db, () => {
+      return runTransaction(db, async () => {
         const now = new Date().toISOString();
         const partId = generateId();
 
-        const created = inventoryRepo.create({
+        const created = await inventoryRepo.create({
           id: partId,
           ...validated,
           createdAt: now,
@@ -50,7 +50,7 @@ export function createInventoryUseCases({ db, inventoryRepo, supplierRepo }) {
         });
 
         if (validated.quantityOnHand > 0) {
-          inventoryRepo.recordMovement({
+          await inventoryRepo.recordMovement({
             id: generateId(),
             inventoryPartId: partId,
             serviceOrderId: null,
@@ -65,8 +65,8 @@ export function createInventoryUseCases({ db, inventoryRepo, supplierRepo }) {
       });
     },
 
-    updatePart(partId, input) {
-      const existing = inventoryRepo.findById(partId);
+    async updatePart(partId, input) {
+      const existing = await inventoryRepo.findById(partId);
       if (!existing) {
         throw new NotFoundError('Peça não encontrada no estoque.');
       }
@@ -85,7 +85,7 @@ export function createInventoryUseCases({ db, inventoryRepo, supplierRepo }) {
       };
 
       const validated = validateInventoryPartInput(mergedInput, { isUpdate: true });
-      assertSupplierExists(validated.preferredSupplierId);
+      await assertSupplierExists(validated.preferredSupplierId);
 
       return inventoryRepo.update({
         id: partId,
@@ -94,8 +94,8 @@ export function createInventoryUseCases({ db, inventoryRepo, supplierRepo }) {
       });
     },
 
-    archivePart(partId, archived) {
-      const existing = inventoryRepo.findById(partId);
+    async archivePart(partId, archived) {
+      const existing = await inventoryRepo.findById(partId);
       if (!existing) {
         throw new NotFoundError('Peça não encontrada no estoque.');
       }
@@ -103,11 +103,11 @@ export function createInventoryUseCases({ db, inventoryRepo, supplierRepo }) {
       return inventoryRepo.setArchived(partId, Boolean(archived), new Date().toISOString());
     },
 
-    recordManualMovement(partId, input) {
+    async recordManualMovement(partId, input) {
       const validated = validateManualMovementInput(input);
 
-      return runInTransaction(db, () => {
-        const part = inventoryRepo.findById(partId);
+      return runTransaction(db, async () => {
+        const part = await inventoryRepo.findById(partId);
         if (!part) {
           throw new NotFoundError('Peça não encontrada no estoque.');
         }
@@ -117,13 +117,13 @@ export function createInventoryUseCases({ db, inventoryRepo, supplierRepo }) {
         const nextCostPriceCents =
           validated.newCostPriceCents !== null ? validated.newCostPriceCents : part.costPriceCents;
 
-        const updatedPart = inventoryRepo.updateBalance(partId, {
+        const updatedPart = await inventoryRepo.updateBalance(partId, {
           quantityOnHand: nextQuantity,
           costPriceCents: nextCostPriceCents,
           updatedAt: now
         });
 
-        const movement = inventoryRepo.recordMovement({
+        const movement = await inventoryRepo.recordMovement({
           id: generateId(),
           inventoryPartId: partId,
           serviceOrderId: null,

@@ -1,3 +1,5 @@
+import { createSqlExecutor } from '../executor-sql.js';
+
 function mapOrderRow(row) {
   if (!row) {
     return null;
@@ -58,12 +60,14 @@ function mapPartItemRow(row) {
     unitCostCents: Number(row.unit_cost_cents),
     unitPriceCents: Number(row.unit_price_cents),
     supplierNameOptional: row.supplier_name_optional || '',
-    stockDeducted: row.stock_deducted === 1,
+    stockDeducted: Boolean(row.stock_deducted),
     createdAt: row.created_at
   };
 }
 
 export function createServiceOrderRepository(db) {
+  const sql = createSqlExecutor(db);
+
   const baseOrderSelect = `
     SELECT
       so.*,
@@ -81,113 +85,27 @@ export function createServiceOrderRepository(db) {
     INNER JOIN vehicles v ON v.id = so.vehicle_id
   `;
 
-  const selectByIdStmt = db.prepare(`${baseOrderSelect} WHERE so.id = ?`);
-
-  const nextOrderNumberStmt = db.prepare(
-    'SELECT COALESCE(MAX(order_number), 0) + 1 AS next_number FROM service_orders'
-  );
-
-  const insertOrderStmt = db.prepare(`
-    INSERT INTO service_orders (
-      id, order_number, customer_id, vehicle_id, entry_mileage_km, status,
-      problem_description, internal_notes, due_date, discount_cents, total_cents,
-      stock_deducted_at, opened_at, closed_at, updated_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, ?)
-  `);
-
-  const updateOrderFieldsStmt = db.prepare(`
-    UPDATE service_orders
-    SET entry_mileage_km = ?, problem_description = ?, internal_notes = ?,
-        due_date = ?, discount_cents = ?, total_cents = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const updateOrderTotalStmt = db.prepare(`
-    UPDATE service_orders
-    SET total_cents = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const updateOrderStatusStmt = db.prepare(`
-    UPDATE service_orders
-    SET status = ?, stock_deducted_at = ?, closed_at = ?, internal_notes = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const updateVehicleMileageStmt = db.prepare(`
-    UPDATE vehicles
-    SET last_mileage_km = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const countByStatusStmt = db.prepare(`
-    SELECT status, COUNT(*) AS total
-    FROM service_orders
-    GROUP BY status
-  `);
-
-  const listLaborStmt = db.prepare(`
-    SELECT * FROM service_order_labor_items
-    WHERE service_order_id = ?
-    ORDER BY created_at ASC, rowid ASC
-  `);
-
-  const insertLaborStmt = db.prepare(`
-    INSERT INTO service_order_labor_items (id, service_order_id, description, price_cents, created_at)
-    VALUES (?, ?, ?, ?, ?)
-  `);
-
-  const findLaborByIdStmt = db.prepare(
-    'SELECT * FROM service_order_labor_items WHERE id = ? AND service_order_id = ?'
-  );
-
-  const deleteLaborStmt = db.prepare(
-    'DELETE FROM service_order_labor_items WHERE id = ? AND service_order_id = ?'
-  );
-
-  const listPartsStmt = db.prepare(`
-    SELECT * FROM service_order_part_items
-    WHERE service_order_id = ?
-    ORDER BY created_at ASC, rowid ASC
-  `);
-
-  const insertPartStmt = db.prepare(`
-    INSERT INTO service_order_part_items (
-      id, service_order_id, inventory_part_id, part_source, part_name_snapshot,
-      quantity, unit_cost_cents, unit_price_cents, supplier_name_optional,
-      stock_deducted, created_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  const findPartByIdStmt = db.prepare(
-    'SELECT * FROM service_order_part_items WHERE id = ? AND service_order_id = ?'
-  );
-
-  const markPartDeductedStmt = db.prepare(
-    'UPDATE service_order_part_items SET stock_deducted = ? WHERE id = ?'
-  );
-
-  const deletePartStmt = db.prepare(
-    'DELETE FROM service_order_part_items WHERE id = ? AND service_order_id = ?'
-  );
-
-  const selectWorkshopSettingsStmt = db.prepare(
-    'SELECT workshop_name, phone, address, last_manual_backup_at FROM workshop_settings WHERE id = 1'
-  );
-
   return {
-    findById(id) {
-      return mapOrderRow(selectByIdStmt.get(id));
+    async findById(id) {
+      const row = await sql.get(`${baseOrderSelect} WHERE so.id = ?`, [id]);
+      return mapOrderRow(row);
     },
 
-    getNextOrderNumber() {
-      return Number(nextOrderNumberStmt.get().next_number);
+    async getNextOrderNumber() {
+      const row = await sql.get(
+        'SELECT COALESCE(MAX(order_number), 0) + 1 AS next_number FROM service_orders'
+      );
+      return Number(row.next_number);
     },
 
-    getStatusGroupCounts() {
-      const rows = countByStatusStmt.all();
+    async getStatusGroupCounts() {
+      const rows = await sql.all(
+        `
+        SELECT status, COUNT(*) AS total
+        FROM service_orders
+        GROUP BY status
+        `
+      );
       const counts = { open: 0, quotes: 0, delivered: 0, cancelled: 0 };
 
       for (const row of rows) {
@@ -206,7 +124,7 @@ export function createServiceOrderRepository(db) {
       return counts;
     },
 
-    list({ statusGroup = 'open', searchTerm = '' } = {}) {
+    async list({ statusGroup = 'open', searchTerm = '' } = {}) {
       const conditions = [];
       const params = [];
 
@@ -236,136 +154,219 @@ export function createServiceOrderRepository(db) {
       }
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      const rows = db
-        .prepare(`
-          ${baseOrderSelect}
-          ${whereClause}
-          ORDER BY
-            CASE so.status
-              WHEN 'IN_PROGRESS' THEN 0
-              WHEN 'WAITING_PART' THEN 1
-              WHEN 'READY' THEN 2
-              WHEN 'QUOTE' THEN 3
-              WHEN 'DELIVERED' THEN 4
-              ELSE 5
-            END ASC,
-            so.opened_at DESC,
-            so.order_number DESC
-        `)
-        .all(...params);
+      const rows = await sql.all(
+        `
+        ${baseOrderSelect}
+        ${whereClause}
+        ORDER BY
+          CASE so.status
+            WHEN 'IN_PROGRESS' THEN 0
+            WHEN 'WAITING_PART' THEN 1
+            WHEN 'READY' THEN 2
+            WHEN 'QUOTE' THEN 3
+            WHEN 'DELIVERED' THEN 4
+            ELSE 5
+          END ASC,
+          so.opened_at DESC,
+          so.order_number DESC
+        `,
+        params
+      );
 
       return rows.map(mapOrderRow);
     },
 
-    create(order) {
-      insertOrderStmt.run(
-        order.id,
-        order.orderNumber,
-        order.customerId,
-        order.vehicleId,
-        order.entryMileageKm,
-        order.status,
-        order.problemDescription,
-        order.internalNotes,
-        order.dueDate,
-        order.stockDeductedAt,
-        order.openedAt,
-        order.updatedAt
+    async create(order) {
+      await sql.run(
+        `
+        INSERT INTO service_orders (
+          id, order_number, customer_id, vehicle_id, entry_mileage_km, status,
+          problem_description, internal_notes, due_date, discount_cents, total_cents,
+          stock_deducted_at, opened_at, closed_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, ?)
+        `,
+        [
+          order.id,
+          order.orderNumber,
+          order.customerId,
+          order.vehicleId,
+          order.entryMileageKm,
+          order.status,
+          order.problemDescription,
+          order.internalNotes,
+          order.dueDate,
+          order.stockDeductedAt,
+          order.openedAt,
+          order.updatedAt
+        ]
       );
       return this.findById(order.id);
     },
 
-    updateFields(orderId, fields) {
-      updateOrderFieldsStmt.run(
-        fields.entryMileageKm,
-        fields.problemDescription,
-        fields.internalNotes,
-        fields.dueDate,
-        fields.discountCents,
-        fields.totalCents,
-        fields.updatedAt,
-        orderId
+    async updateFields(orderId, fields) {
+      await sql.run(
+        `
+        UPDATE service_orders
+        SET entry_mileage_km = ?, problem_description = ?, internal_notes = ?,
+            due_date = ?, discount_cents = ?, total_cents = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [
+          fields.entryMileageKm,
+          fields.problemDescription,
+          fields.internalNotes,
+          fields.dueDate,
+          fields.discountCents,
+          fields.totalCents,
+          fields.updatedAt,
+          orderId
+        ]
       );
       return this.findById(orderId);
     },
 
-    updateTotal(orderId, totalCents, updatedAt) {
-      updateOrderTotalStmt.run(totalCents, updatedAt, orderId);
+    async updateTotal(orderId, totalCents, updatedAt) {
+      await sql.run(
+        `
+        UPDATE service_orders
+        SET total_cents = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [totalCents, updatedAt, orderId]
+      );
       return this.findById(orderId);
     },
 
-    updateStatus(orderId, { status, stockDeductedAt, closedAt, internalNotes, updatedAt }) {
-      updateOrderStatusStmt.run(status, stockDeductedAt, closedAt, internalNotes, updatedAt, orderId);
+    async updateStatus(orderId, { status, stockDeductedAt, closedAt, internalNotes, updatedAt }) {
+      await sql.run(
+        `
+        UPDATE service_orders
+        SET status = ?, stock_deducted_at = ?, closed_at = ?, internal_notes = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [status, stockDeductedAt, closedAt, internalNotes, updatedAt, orderId]
+      );
       return this.findById(orderId);
     },
 
-    syncVehicleMileage(vehicleId, mileageKm, updatedAt) {
+    async syncVehicleMileage(vehicleId, mileageKm, updatedAt) {
       if (mileageKm === null || mileageKm === undefined) {
         return;
       }
-      updateVehicleMileageStmt.run(mileageKm, updatedAt, vehicleId);
+      await sql.run(
+        `
+        UPDATE vehicles
+        SET last_mileage_km = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [mileageKm, updatedAt, vehicleId]
+      );
     },
 
-    listLaborItems(orderId) {
-      return listLaborStmt.all(orderId).map(mapLaborRow);
+    async listLaborItems(orderId) {
+      const rows = await sql.all(
+        `
+        SELECT * FROM service_order_labor_items
+        WHERE service_order_id = ?
+        ORDER BY created_at ASC, id ASC
+        `,
+        [orderId]
+      );
+      return rows.map(mapLaborRow);
     },
 
-    addLaborItem(item) {
-      insertLaborStmt.run(
-        item.id,
-        item.serviceOrderId,
-        item.description,
-        item.priceCents,
-        item.createdAt
+    async addLaborItem(item) {
+      await sql.run(
+        `
+        INSERT INTO service_order_labor_items (id, service_order_id, description, price_cents, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        `,
+        [item.id, item.serviceOrderId, item.description, item.priceCents, item.createdAt]
       );
       return item;
     },
 
-    findLaborItem(orderId, itemId) {
-      const row = findLaborByIdStmt.get(itemId, orderId);
+    async findLaborItem(orderId, itemId) {
+      const row = await sql.get(
+        'SELECT * FROM service_order_labor_items WHERE id = ? AND service_order_id = ?',
+        [itemId, orderId]
+      );
       return row ? mapLaborRow(row) : null;
     },
 
-    deleteLaborItem(orderId, itemId) {
-      deleteLaborStmt.run(itemId, orderId);
+    async deleteLaborItem(orderId, itemId) {
+      await sql.run(
+        'DELETE FROM service_order_labor_items WHERE id = ? AND service_order_id = ?',
+        [itemId, orderId]
+      );
     },
 
-    listPartItems(orderId) {
-      return listPartsStmt.all(orderId).map(mapPartItemRow);
+    async listPartItems(orderId) {
+      const rows = await sql.all(
+        `
+        SELECT * FROM service_order_part_items
+        WHERE service_order_id = ?
+        ORDER BY created_at ASC, id ASC
+        `,
+        [orderId]
+      );
+      return rows.map(mapPartItemRow);
     },
 
-    addPartItem(item) {
-      insertPartStmt.run(
-        item.id,
-        item.serviceOrderId,
-        item.inventoryPartId,
-        item.partSource,
-        item.partNameSnapshot,
-        item.quantity,
-        item.unitCostCents,
-        item.unitPriceCents,
-        item.supplierNameOptional,
-        item.stockDeducted ? 1 : 0,
-        item.createdAt
+    async addPartItem(item) {
+      await sql.run(
+        `
+        INSERT INTO service_order_part_items (
+          id, service_order_id, inventory_part_id, part_source, part_name_snapshot,
+          quantity, unit_cost_cents, unit_price_cents, supplier_name_optional,
+          stock_deducted, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        [
+          item.id,
+          item.serviceOrderId,
+          item.inventoryPartId,
+          item.partSource,
+          item.partNameSnapshot,
+          item.quantity,
+          item.unitCostCents,
+          item.unitPriceCents,
+          item.supplierNameOptional,
+          sql.bool(item.stockDeducted),
+          item.createdAt
+        ]
       );
       return item;
     },
 
-    findPartItem(orderId, itemId) {
-      const row = findPartByIdStmt.get(itemId, orderId);
+    async findPartItem(orderId, itemId) {
+      const row = await sql.get(
+        'SELECT * FROM service_order_part_items WHERE id = ? AND service_order_id = ?',
+        [itemId, orderId]
+      );
       return row ? mapPartItemRow(row) : null;
     },
 
-    setPartItemDeducted(itemId, deducted) {
-      markPartDeductedStmt.run(deducted ? 1 : 0, itemId);
+    async setPartItemDeducted(itemId, deducted) {
+      await sql.run(
+        'UPDATE service_order_part_items SET stock_deducted = ? WHERE id = ?',
+        [sql.bool(deducted), itemId]
+      );
     },
 
-    deletePartItem(orderId, itemId) {
-      deletePartStmt.run(itemId, orderId);
+    async deletePartItem(orderId, itemId) {
+      await sql.run(
+        'DELETE FROM service_order_part_items WHERE id = ? AND service_order_id = ?',
+        [itemId, orderId]
+      );
     },
 
-    getWorkshopSettings() {
-      const row = selectWorkshopSettingsStmt.get();
+    async getWorkshopSettings() {
+      const row = await sql.get(
+        'SELECT workshop_name, phone, address, last_manual_backup_at FROM workshop_settings WHERE id = 1'
+      );
       if (!row) {
         return {
           workshopName: 'Oficina Mecânica',

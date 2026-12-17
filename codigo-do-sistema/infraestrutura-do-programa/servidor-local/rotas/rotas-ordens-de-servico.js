@@ -10,7 +10,7 @@ export function registerServiceOrderRoutes(app, serviceOrderUseCases) {
   });
 
   app.post('/api/v1/service-orders', async (request, reply) => {
-    const order = serviceOrderUseCases.openOrder(request.body || {});
+    const order = await serviceOrderUseCases.openOrder(request.body || {});
     return reply.status(201).send({ order });
   });
 
@@ -28,12 +28,12 @@ export function registerServiceOrderRoutes(app, serviceOrderUseCases) {
   });
 
   app.post('/api/v1/service-orders/:id/reopen', async (request) => {
-    const order = serviceOrderUseCases.reopenOrder(request.params.id, request.body || {});
+    const order = await serviceOrderUseCases.reopenOrder(request.params.id, request.body || {});
     return { order };
   });
 
   app.post('/api/v1/service-orders/:id/labor', async (request, reply) => {
-    const result = serviceOrderUseCases.addLaborItem(request.params.id, request.body || {});
+    const result = await serviceOrderUseCases.addLaborItem(request.params.id, request.body || {});
     return reply.status(201).send(result);
   });
 
@@ -42,7 +42,7 @@ export function registerServiceOrderRoutes(app, serviceOrderUseCases) {
   });
 
   app.post('/api/v1/service-orders/:id/parts', async (request, reply) => {
-    const result = serviceOrderUseCases.addPartItem(request.params.id, request.body || {});
+    const result = await serviceOrderUseCases.addPartItem(request.params.id, request.body || {});
     return reply.status(201).send(result);
   });
 

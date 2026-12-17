@@ -1,4 +1,5 @@
 import { classifyStockAlert } from '../../../regras-da-oficina/validadores/validador-fornecedor-estoque.js';
+import { createSqlExecutor } from '../executor-sql.js';
 
 function mapPartRow(row) {
   if (!row) {
@@ -28,7 +29,7 @@ function mapPartRow(row) {
           notes: row.supplier_notes || ''
         }
       : null,
-    isArchived: row.is_archived === 1,
+    isArchived: Boolean(row.is_archived),
     createdAt: row.created_at,
     updatedAt: row.updated_at
   };
@@ -47,6 +48,8 @@ function mapMovementRow(row) {
 }
 
 export function createInventoryRepository(db) {
+  const sql = createSqlExecutor(db);
+
   const baseSelect = `
     SELECT
       p.*,
@@ -58,63 +61,19 @@ export function createInventoryRepository(db) {
     LEFT JOIN suppliers s ON s.id = p.preferred_supplier_id
   `;
 
-  const selectByIdStmt = db.prepare(`${baseSelect} WHERE p.id = ?`);
-
-  const insertPartStmt = db.prepare(`
-    INSERT INTO inventory_parts (
-      id, name, part_code, category, vehicle_application, shelf_location,
-      quantity_on_hand, min_quantity, cost_price_cents, sale_price_cents,
-      preferred_supplier_id, search_text, is_archived, created_at, updated_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-  `);
-
-  // Legacy columns (vehicle_application, shelf_location, sale_price_cents) are intentionally untouched on update
-  const updatePartStmt = db.prepare(`
-    UPDATE inventory_parts
-    SET name = ?, part_code = ?, category = ?,
-        min_quantity = ?, cost_price_cents = ?,
-        preferred_supplier_id = ?, search_text = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const updateStockBalanceStmt = db.prepare(`
-    UPDATE inventory_parts
-    SET quantity_on_hand = ?, cost_price_cents = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const setArchivedStmt = db.prepare(`
-    UPDATE inventory_parts
-    SET is_archived = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const insertMovementStmt = db.prepare(`
-    INSERT INTO inventory_movements (
-      id, inventory_part_id, service_order_id, movement_type, quantity_delta, reason, created_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  const listMovementsByPartStmt = db.prepare(`
-    SELECT * FROM inventory_movements
-    WHERE inventory_part_id = ?
-    ORDER BY created_at DESC, rowid DESC
-    LIMIT ?
-  `);
-
   return {
-    findById(id) {
-      return mapPartRow(selectByIdStmt.get(id));
+    async findById(id) {
+      const row = await sql.get(`${baseSelect} WHERE p.id = ?`, [id]);
+      return mapPartRow(row);
     },
 
-    list({ searchTerm = '', lowStockOnly = false, includeArchived = false } = {}) {
+    async list({ searchTerm = '', lowStockOnly = false, includeArchived = false } = {}) {
       const conditions = [];
       const params = [];
 
       if (!includeArchived) {
-        conditions.push('p.is_archived = 0');
+        conditions.push('p.is_archived = ?');
+        params.push(sql.bool(false));
       }
 
       if (lowStockOnly) {
@@ -123,89 +82,137 @@ export function createInventoryRepository(db) {
 
       if (searchTerm) {
         conditions.push('p.search_text LIKE ?');
-        params.push(`%${searchTerm}%`);
-      }
-
-      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      const rows = db
-        .prepare(`
-          ${baseSelect}
-          ${whereClause}
-          ORDER BY
-            CASE WHEN length(trim(p.category)) = 0 THEN 1 ELSE 0 END ASC,
-            p.category COLLATE NOCASE ASC,
-            CASE
-              WHEN p.quantity_on_hand = 0 THEN 0
-              WHEN p.quantity_on_hand <= p.min_quantity THEN 1
-              ELSE 2
-            END ASC,
-            p.name COLLATE NOCASE ASC
-        `)
-        .all(...params);
+        params.push(`%${searchTerm}\%`); }  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      const rows = await sql.all(
+        `
+        ${baseSelect}${whereClause}
+        ORDER BY
+          CASE WHEN length(trim(p.category)) = 0 THEN 1 ELSE 0 END ASC,
+          LOWER(p.category) ASC,
+          CASE
+            WHEN p.quantity_on_hand = 0 THEN 0
+            WHEN p.quantity_on_hand <= p.min_quantity THEN 1
+            ELSE 2
+          END ASC,
+          LOWER(p.name) ASC
+        `,
+        params
+      );
 
       return rows.map(mapPartRow);
     },
 
-    create(part) {
-      insertPartStmt.run(
-        part.id,
-        part.name,
-        part.partCode,
-        part.category,
-        part.vehicleApplication || '',
-        part.shelfLocation || '',
-        part.quantityOnHand,
-        part.minQuantity,
-        part.costPriceCents,
-        part.salePriceCents || 0,
-        part.preferredSupplierId,
-        part.searchText,
-        part.createdAt,
-        part.updatedAt
+    async create(part) {
+      await sql.run(
+        `
+        INSERT INTO inventory_parts (
+          id, name, part_code, category, vehicle_application, shelf_location,
+          quantity_on_hand, min_quantity, cost_price_cents, sale_price_cents,
+          preferred_supplier_id, search_text, is_archived, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        [
+          part.id,
+          part.name,
+          part.partCode,
+          part.category,
+          part.vehicleApplication || '',
+          part.shelfLocation || '',
+          part.quantityOnHand,
+          part.minQuantity,
+          part.costPriceCents,
+          part.salePriceCents || 0,
+          part.preferredSupplierId,
+          part.searchText,
+          sql.bool(false),
+          part.createdAt,
+          part.updatedAt
+        ]
       );
       return this.findById(part.id);
     },
 
-    update(part) {
-      updatePartStmt.run(
-        part.name,
-        part.partCode,
-        part.category,
-        part.minQuantity,
-        part.costPriceCents,
-        part.preferredSupplierId,
-        part.searchText,
-        part.updatedAt,
-        part.id
+    async update(part) {
+      await sql.run(
+        `
+        UPDATE inventory_parts
+        SET name = ?, part_code = ?, category = ?,
+            min_quantity = ?, cost_price_cents = ?,
+            preferred_supplier_id = ?, search_text = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [
+          part.name,
+          part.partCode,
+          part.category,
+          part.minQuantity,
+          part.costPriceCents,
+          part.preferredSupplierId,
+          part.searchText,
+          part.updatedAt,
+          part.id
+        ]
       );
       return this.findById(part.id);
     },
 
-    updateBalance(partId, { quantityOnHand, costPriceCents, updatedAt }) {
-      updateStockBalanceStmt.run(quantityOnHand, costPriceCents, updatedAt, partId);
+    async updateBalance(partId, { quantityOnHand, costPriceCents, updatedAt }) {
+      await sql.run(
+        `
+        UPDATE inventory_parts
+        SET quantity_on_hand = ?, cost_price_cents = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [quantityOnHand, costPriceCents, updatedAt, partId]
+      );
       return this.findById(partId);
     },
 
-    setArchived(id, archived, updatedAt) {
-      setArchivedStmt.run(archived ? 1 : 0, updatedAt, id);
+    async setArchived(id, archived, updatedAt) {
+      await sql.run(
+        `
+        UPDATE inventory_parts
+        SET is_archived = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [sql.bool(archived), updatedAt, id]
+      );
       return this.findById(id);
     },
 
-    recordMovement(movement) {
-      insertMovementStmt.run(
-        movement.id,
-        movement.inventoryPartId,
-        movement.serviceOrderId || null,
-        movement.movementType,
-        movement.quantityDelta,
-        movement.reason,
-        movement.createdAt
+    async recordMovement(movement) {
+      await sql.run(
+        `
+        INSERT INTO inventory_movements (
+          id, inventory_part_id, service_order_id, movement_type, quantity_delta, reason, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        `,
+        [
+          movement.id,
+          movement.inventoryPartId,
+          movement.serviceOrderId || null,
+          movement.movementType,
+          movement.quantityDelta,
+          movement.reason,
+          movement.createdAt
+        ]
       );
       return movement;
     },
 
-    listMovements(partId, limit = 30) {
-      return listMovementsByPartStmt.all(partId, limit).map(mapMovementRow);
+    async listMovements(partId, limit = 30) {
+      const rows = await sql.all(
+        `
+        SELECT * FROM inventory_movements
+        WHERE inventory_part_id = ?
+        ORDER BY created_at DESC, id DESC
+        LIMIT ?
+        `,
+        [partId, limit]
+      );
+      return rows.map(mapMovementRow);
     }
   };
 }

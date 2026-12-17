@@ -11,7 +11,7 @@ export function registerDashboardAndBackupRoutes(
   });
 
   app.patch('/api/v1/settings', async (request) => {
-    const settings = settingsAndBackupUseCases.updateSettings(request.body || {});
+    const settings = await settingsAndBackupUseCases.updateSettings(request.body || {});
     return { settings };
   });
 }

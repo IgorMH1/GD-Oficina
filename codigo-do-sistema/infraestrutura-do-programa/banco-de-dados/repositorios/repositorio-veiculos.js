@@ -1,3 +1,5 @@
+import { createSqlExecutor } from '../executor-sql.js';
+
 function mapVehicleRow(row) {
   if (!row) {
     return null;
@@ -15,7 +17,7 @@ function mapVehicleRow(row) {
     engineInfo: row.engine_info,
     lastMileageKm: row.last_mileage_km,
     notes: row.notes,
-    isArchived: row.is_archived === 1,
+    isArchived: Boolean(row.is_archived),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...(row.owner_name !== undefined ? { ownerName: row.owner_name } : {})
@@ -23,91 +25,42 @@ function mapVehicleRow(row) {
 }
 
 export function createVehicleRepository(db) {
-  const selectByIdStmt = db.prepare(`
-    SELECT v.*, c.full_name AS owner_name
-    FROM vehicles v
-    INNER JOIN customers c ON c.id = v.customer_id
-    WHERE v.id = ?
-  `);
-
-  const selectByPlateStmt = db.prepare(`
-    SELECT v.*, c.full_name AS owner_name
-    FROM vehicles v
-    INNER JOIN customers c ON c.id = v.customer_id
-    WHERE v.plate_normalized = ?
-  `);
-
-  const insertStmt = db.prepare(`
-    INSERT INTO vehicles (
-      id, customer_id, plate_normalized, plate_display, brand, model, year,
-      color, engine_info, last_mileage_km, notes, search_text, is_archived,
-      created_at, updated_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
-  `);
-
-  const updateStmt = db.prepare(`
-    UPDATE vehicles
-    SET plate_normalized = ?, plate_display = ?, brand = ?, model = ?, year = ?,
-        color = ?, engine_info = ?, last_mileage_km = ?, notes = ?, search_text = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const transferOwnerStmt = db.prepare(`
-    UPDATE vehicles
-    SET customer_id = ?, notes = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const setArchivedStmt = db.prepare(`
-    UPDATE vehicles
-    SET is_archived = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const countOrdersStmt = db.prepare(`
-    SELECT COUNT(*) AS total FROM service_orders WHERE vehicle_id = ?
-  `);
-
-  const deleteStmt = db.prepare('DELETE FROM vehicles WHERE id = ?');
-
-  const historyOrdersStmt = db.prepare(`
-    SELECT
-      so.id,
-      so.order_number,
-      so.customer_id,
-      c.full_name AS order_customer_name,
-      so.opened_at,
-      so.closed_at,
-      so.entry_mileage_km,
-      so.status,
-      so.problem_description,
-      so.total_cents,
-      COALESCE(
-        (SELECT GROUP_CONCAT(p.part_name_snapshot, ', ')
-         FROM service_order_part_items p
-         WHERE p.service_order_id = so.id),
-        ''
-      ) AS part_names_summary
-    FROM service_orders so
-    INNER JOIN customers c ON c.id = so.customer_id
-    WHERE so.vehicle_id = ?
-    ORDER BY so.opened_at DESC, so.order_number DESC
-  `);
+  const sql = createSqlExecutor(db);
+  const partsAggExpr = sql.isPostgres
+    ? "STRING_AGG(p.part_name_snapshot, ', ')"
+    : "GROUP_CONCAT(p.part_name_snapshot, ', ')";
 
   return {
-    findById(id) {
-      return mapVehicleRow(selectByIdStmt.get(id));
+    async findById(id) {
+      const row = await sql.get(
+        `
+        SELECT v.*, c.full_name AS owner_name
+        FROM vehicles v
+        INNER JOIN customers c ON c.id = v.customer_id
+        WHERE v.id = ?
+        `,
+        [id]
+      );
+      return mapVehicleRow(row);
     },
 
-    findByPlateNormalized(plateNormalized) {
+    async findByPlateNormalized(plateNormalized) {
       if (!plateNormalized) {
         return null;
       }
-      return mapVehicleRow(selectByPlateStmt.get(plateNormalized));
+      const row = await sql.get(
+        `
+        SELECT v.*, c.full_name AS owner_name
+        FROM vehicles v
+        INNER JOIN customers c ON c.id = v.customer_id
+        WHERE v.plate_normalized = ?
+        `,
+        [plateNormalized]
+      );
+      return mapVehicleRow(row);
     },
 
-    list({ customerId = null, includeArchived = false } = {}) {
+    async list({ customerId = null, includeArchived = false } = {}) {
       const conditions = [];
       const params = [];
 
@@ -117,82 +70,146 @@ export function createVehicleRepository(db) {
       }
 
       if (!includeArchived) {
-        conditions.push('v.is_archived = 0');
+        conditions.push('v.is_archived = ?');
+        params.push(sql.bool(false));
       }
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      const rows = db
-        .prepare(`
-          SELECT v.*, c.full_name AS owner_name
-          FROM vehicles v
-          INNER JOIN customers c ON c.id = v.customer_id
-          ${whereClause}
-          ORDER BY v.is_archived ASC, v.updated_at DESC
-        `)
-        .all(...params);
+      const rows = await sql.all(
+        `
+        SELECT v.*, c.full_name AS owner_name
+        FROM vehicles v
+        INNER JOIN customers c ON c.id = v.customer_id
+        ${whereClause}
+        ORDER BY v.is_archived ASC, v.updated_at DESC
+        `,
+        params
+      );
 
       return rows.map(mapVehicleRow);
     },
 
-    create(vehicle) {
-      insertStmt.run(
-        vehicle.id,
-        vehicle.customerId,
-        vehicle.plateNormalized,
-        vehicle.plateDisplay,
-        vehicle.brand,
-        vehicle.model,
-        vehicle.year,
-        vehicle.color,
-        vehicle.engineInfo,
-        vehicle.lastMileageKm,
-        vehicle.notes,
-        vehicle.searchText,
-        vehicle.createdAt,
-        vehicle.updatedAt
+    async create(vehicle) {
+      await sql.run(
+        `
+        INSERT INTO vehicles (
+          id, customer_id, plate_normalized, plate_display, brand, model, year,
+          color, engine_info, last_mileage_km, notes, search_text, is_archived,
+          created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        [
+          vehicle.id,
+          vehicle.customerId,
+          vehicle.plateNormalized,
+          vehicle.plateDisplay,
+          vehicle.brand,
+          vehicle.model,
+          vehicle.year,
+          vehicle.color,
+          vehicle.engineInfo,
+          vehicle.lastMileageKm,
+          vehicle.notes,
+          vehicle.searchText,
+          sql.bool(false),
+          vehicle.createdAt,
+          vehicle.updatedAt
+        ]
       );
       return this.findById(vehicle.id);
     },
 
-    update(vehicle) {
-      updateStmt.run(
-        vehicle.plateNormalized,
-        vehicle.plateDisplay,
-        vehicle.brand,
-        vehicle.model,
-        vehicle.year,
-        vehicle.color,
-        vehicle.engineInfo,
-        vehicle.lastMileageKm,
-        vehicle.notes,
-        vehicle.searchText,
-        vehicle.updatedAt,
-        vehicle.id
+    async update(vehicle) {
+      await sql.run(
+        `
+        UPDATE vehicles
+        SET plate_normalized = ?, plate_display = ?, brand = ?, model = ?, year = ?,
+            color = ?, engine_info = ?, last_mileage_km = ?, notes = ?, search_text = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [
+          vehicle.plateNormalized,
+          vehicle.plateDisplay,
+          vehicle.brand,
+          vehicle.model,
+          vehicle.year,
+          vehicle.color,
+          vehicle.engineInfo,
+          vehicle.lastMileageKm,
+          vehicle.notes,
+          vehicle.searchText,
+          vehicle.updatedAt,
+          vehicle.id
+        ]
       );
       return this.findById(vehicle.id);
     },
 
-    transferOwner(id, newCustomerId, updatedNotes, updatedAt) {
-      transferOwnerStmt.run(newCustomerId, updatedNotes, updatedAt, id);
+    async transferOwner(id, newCustomerId, updatedNotes, updatedAt) {
+      await sql.run(
+        `
+        UPDATE vehicles
+        SET customer_id = ?, notes = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [newCustomerId, updatedNotes, updatedAt, id]
+      );
       return this.findById(id);
     },
 
-    setArchived(id, archived, updatedAt) {
-      setArchivedStmt.run(archived ? 1 : 0, updatedAt, id);
+    async setArchived(id, archived, updatedAt) {
+      await sql.run(
+        `
+        UPDATE vehicles
+        SET is_archived = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [sql.bool(archived), updatedAt, id]
+      );
       return this.findById(id);
     },
 
-    hasLinkedServiceOrders(id) {
-      const row = countOrdersStmt.get(id);
+    async hasLinkedServiceOrders(id) {
+      const row = await sql.get(
+        'SELECT COUNT(*) AS total FROM service_orders WHERE vehicle_id = ?',
+        [id]
+      );
       return Number(row.total) > 0;
     },
 
-    deletePermanently(id) {
-      deleteStmt.run(id);
+    async deletePermanently(id) {
+      await sql.run('DELETE FROM vehicles WHERE id = ?', [id]);
     },
 
-    findHistoryOrders(vehicleId) {
-      const rows = historyOrdersStmt.all(vehicleId);
+    async findHistoryOrders(vehicleId) {
+      const rows = await sql.all(
+        `
+        SELECT
+          so.id,
+          so.order_number,
+          so.customer_id,
+          c.full_name AS order_customer_name,
+          so.opened_at,
+          so.closed_at,
+          so.entry_mileage_km,
+          so.status,
+          so.problem_description,
+          so.total_cents,
+          COALESCE(
+            (SELECT ${partsAggExpr}
+             FROM service_order_part_items p
+             WHERE p.service_order_id = so.id),
+            ''
+          ) AS part_names_summary
+        FROM service_orders so
+        INNER JOIN customers c ON c.id = so.customer_id
+        WHERE so.vehicle_id = ?
+        ORDER BY so.opened_at DESC, so.order_number DESC
+        `,
+        [vehicleId]
+      );
+
       return rows.map((row) => ({
         id: row.id,
         orderNumber: Number(row.order_number),

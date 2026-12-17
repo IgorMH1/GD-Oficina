@@ -4,15 +4,15 @@ import {
   appendTransferNote,
   validateVehicleInput
 } from '../../regras-da-oficina/validadores/validador-cliente-veiculo.js';
-import { runInTransaction } from '../../infraestrutura-do-programa/banco-de-dados/conexao-sqlite.js';
+import { runTransaction } from '../../infraestrutura-do-programa/banco-de-dados/executor-sql.js';
 
 export function createVehicleUseCases({ db, customerRepo, vehicleRepo }) {
-  function assertUniquePlate(plateNormalized, ignoreVehicleId = null) {
+  async function assertUniquePlate(plateNormalized, ignoreVehicleId = null) {
     if (!plateNormalized) {
       return;
     }
 
-    const existing = vehicleRepo.findByPlateNormalized(plateNormalized);
+    const existing = await vehicleRepo.findByPlateNormalized(plateNormalized);
     if (existing && existing.id !== ignoreVehicleId) {
       throw new ConflictError(
         'DUPLICATE_PLATE',
@@ -28,18 +28,18 @@ export function createVehicleUseCases({ db, customerRepo, vehicleRepo }) {
   }
 
   return {
-    listVehicles({ customerId = null, includeArchived = false } = {}) {
+    async listVehicles({ customerId = null, includeArchived = false } = {}) {
       return vehicleRepo.list({ customerId, includeArchived });
     },
 
-    createVehicle(input) {
-      const owner = customerRepo.findById(input?.customerId);
+    async createVehicle(input) {
+      const owner = await customerRepo.findById(input?.customerId);
       if (!owner) {
         throw new NotFoundError('Cliente selecionado não foi encontrado.');
       }
 
       const validated = validateVehicleInput(input);
-      assertUniquePlate(validated.plateNormalized);
+      await assertUniquePlate(validated.plateNormalized);
 
       const now = new Date().toISOString();
       return vehicleRepo.create({
@@ -51,8 +51,8 @@ export function createVehicleUseCases({ db, customerRepo, vehicleRepo }) {
       });
     },
 
-    updateVehicle(vehicleId, input) {
-      const existing = vehicleRepo.findById(vehicleId);
+    async updateVehicle(vehicleId, input) {
+      const existing = await vehicleRepo.findById(vehicleId);
       if (!existing) {
         throw new NotFoundError('Veículo não encontrado.');
       }
@@ -69,7 +69,7 @@ export function createVehicleUseCases({ db, customerRepo, vehicleRepo }) {
       };
 
       const validated = validateVehicleInput(mergedInput);
-      assertUniquePlate(validated.plateNormalized, vehicleId);
+      await assertUniquePlate(validated.plateNormalized, vehicleId);
 
       return vehicleRepo.update({
         id: vehicleId,
@@ -78,13 +78,13 @@ export function createVehicleUseCases({ db, customerRepo, vehicleRepo }) {
       });
     },
 
-    transferVehicleOwner(vehicleId, { newCustomerId, note = '' }) {
+    async transferVehicleOwner(vehicleId, { newCustomerId, note = '' }) {
       if (!newCustomerId) {
         throw new ValidationError('VALIDATION_ERROR', 'Selecione o novo proprietário do veículo.');
       }
 
-      return runInTransaction(db, () => {
-        const vehicle = vehicleRepo.findById(vehicleId);
+      return runTransaction(db, async () => {
+        const vehicle = await vehicleRepo.findById(vehicleId);
         if (!vehicle) {
           throw new NotFoundError('Veículo não encontrado.');
         }
@@ -96,8 +96,8 @@ export function createVehicleUseCases({ db, customerRepo, vehicleRepo }) {
           );
         }
 
-        const previousOwner = customerRepo.findById(vehicle.customerId);
-        const newOwner = customerRepo.findById(newCustomerId);
+        const previousOwner = await customerRepo.findById(vehicle.customerId);
+        const newOwner = await customerRepo.findById(newCustomerId);
         if (!newOwner) {
           throw new NotFoundError('Novo proprietário não encontrado.');
         }
@@ -114,8 +114,8 @@ export function createVehicleUseCases({ db, customerRepo, vehicleRepo }) {
       });
     },
 
-    archiveVehicle(vehicleId, archived) {
-      const existing = vehicleRepo.findById(vehicleId);
+    async archiveVehicle(vehicleId, archived) {
+      const existing = await vehicleRepo.findById(vehicleId);
       if (!existing) {
         throw new NotFoundError('Veículo não encontrado.');
       }
@@ -123,30 +123,30 @@ export function createVehicleUseCases({ db, customerRepo, vehicleRepo }) {
       return vehicleRepo.setArchived(vehicleId, Boolean(archived), new Date().toISOString());
     },
 
-    deleteVehicle(vehicleId) {
-      const existing = vehicleRepo.findById(vehicleId);
+    async deleteVehicle(vehicleId) {
+      const existing = await vehicleRepo.findById(vehicleId);
       if (!existing) {
         throw new NotFoundError('Veículo não encontrado.');
       }
 
-      if (vehicleRepo.hasLinkedServiceOrders(vehicleId)) {
+      if (await vehicleRepo.hasLinkedServiceOrders(vehicleId)) {
         throw new ConflictError(
           'ARCHIVE_ONLY_ALLOWED',
           'Este carro já tem serviços registrados. Use a opção Arquivar.'
         );
       }
 
-      vehicleRepo.deletePermanently(vehicleId);
+      await vehicleRepo.deletePermanently(vehicleId);
     },
 
-    getVehicleHistory(vehicleId) {
-      const vehicle = vehicleRepo.findById(vehicleId);
+    async getVehicleHistory(vehicleId) {
+      const vehicle = await vehicleRepo.findById(vehicleId);
       if (!vehicle) {
         throw new NotFoundError('Veículo não encontrado.');
       }
 
-      const owner = customerRepo.findById(vehicle.customerId);
-      const orders = vehicleRepo.findHistoryOrders(vehicleId);
+      const owner = await customerRepo.findById(vehicle.customerId);
+      const orders = await vehicleRepo.findHistoryOrders(vehicleId);
 
       return { vehicle, owner, orders };
     }

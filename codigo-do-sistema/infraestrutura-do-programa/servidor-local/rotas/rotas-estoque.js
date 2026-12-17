@@ -3,7 +3,7 @@ export function registerInventoryRoutes(app, inventoryUseCases) {
     const q = request.query?.q || '';
     const lowStockOnly = request.query?.lowStockOnly === 'true';
     const includeArchived = request.query?.includeArchived === 'true';
-    const parts = inventoryUseCases.listParts({ q, lowStockOnly, includeArchived });
+    const parts = await inventoryUseCases.listParts({ q, lowStockOnly, includeArchived });
     return { parts };
   });
 
@@ -12,23 +12,26 @@ export function registerInventoryRoutes(app, inventoryUseCases) {
   });
 
   app.post('/api/v1/inventory-parts', async (request, reply) => {
-    const part = inventoryUseCases.createPart(request.body || {});
+    const part = await inventoryUseCases.createPart(request.body || {});
     return reply.status(201).send({ part });
   });
 
   app.patch('/api/v1/inventory-parts/:id', async (request) => {
-    const part = inventoryUseCases.updatePart(request.params.id, request.body || {});
+    const part = await inventoryUseCases.updatePart(request.params.id, request.body || {});
     return { part };
   });
 
   app.post('/api/v1/inventory-parts/:id/archive', async (request) => {
     const archived = request.body?.archived !== false;
-    const part = inventoryUseCases.archivePart(request.params.id, archived);
+    const part = await inventoryUseCases.archivePart(request.params.id, archived);
     return { part };
   });
 
   app.post('/api/v1/inventory-parts/:id/movements', async (request, reply) => {
-    const result = inventoryUseCases.recordManualMovement(request.params.id, request.body || {});
+    const result = await inventoryUseCases.recordManualMovement(
+      request.params.id,
+      request.body || {}
+    );
     return reply.status(201).send(result);
   });
 }

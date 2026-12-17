@@ -1,8 +1,8 @@
 export function createDashboardUseCase({ dashboardSettingsRepo }) {
   return {
-    execute(nowDate = new Date()) {
+    async execute(nowDate = new Date()) {
       const todayIso = nowDate.toISOString().slice(0, 10);
-      const activeOrders = dashboardSettingsRepo.listActiveOrders(todayIso);
+      const activeOrders = await dashboardSettingsRepo.listActiveOrders(todayIso);
 
       const activeOrdersByStatus = {
         IN_PROGRESS: [],
@@ -22,8 +22,8 @@ export function createDashboardUseCase({ dashboardSettingsRepo }) {
         }
       }
 
-      const lowStockParts = dashboardSettingsRepo.listLowStockParts();
-      const settings = dashboardSettingsRepo.getSettings();
+      const lowStockParts = await dashboardSettingsRepo.listLowStockParts();
+      const settings = await dashboardSettingsRepo.getSettings();
 
       return {
         workshopName: settings.workshopName,

@@ -2,7 +2,7 @@ import { buildSearchText } from '../../regras-da-oficina/utilitarios/normalizado
 
 export function createGlobalSearchUseCase({ searchRepo }) {
   return {
-    execute(rawQuery) {
+    async execute(rawQuery) {
       const trimmed = typeof rawQuery === 'string' ? rawQuery.trim() : '';
       if (!trimmed) {
         return { vehicles: [], customers: [], orders: [] };

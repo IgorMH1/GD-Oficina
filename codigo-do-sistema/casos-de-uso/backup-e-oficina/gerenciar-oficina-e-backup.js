@@ -2,9 +2,9 @@ import { validateWorkshopSettingsInput } from '../../regras-da-oficina/validador
 
 export function createSettingsAndBackupUseCases({ dashboardSettingsRepo, backupService }) {
   return {
-    getSettingsAndBackupStatus() {
-      const settings = dashboardSettingsRepo.getSettings();
-      const stats = dashboardSettingsRepo.getDatabaseStats();
+    async getSettingsAndBackupStatus() {
+      const settings = await dashboardSettingsRepo.getSettings();
+      const stats = await dashboardSettingsRepo.getDatabaseStats();
       const autoBackups = backupService.listAutoBackups();
 
       return {
@@ -20,7 +20,7 @@ export function createSettingsAndBackupUseCases({ dashboardSettingsRepo, backupS
       };
     },
 
-    updateSettings(input) {
+    async updateSettings(input) {
       const validated = validateWorkshopSettingsInput(input);
       return dashboardSettingsRepo.updateSettings({
         ...validated,

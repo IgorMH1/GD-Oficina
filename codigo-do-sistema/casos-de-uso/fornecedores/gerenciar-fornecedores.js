@@ -5,24 +5,24 @@ import {
   validateSpecialtyInput,
   validateSupplierInput
 } from '../../regras-da-oficina/validadores/validador-fornecedor-estoque.js';
-import { runInTransaction } from '../../infraestrutura-do-programa/banco-de-dados/conexao-sqlite.js';
+import { runTransaction } from '../../infraestrutura-do-programa/banco-de-dados/executor-sql.js';
 
 export function createSupplierUseCases({ db, supplierRepo }) {
   return {
-    listSuppliers({ q = '', specialty = '', includeArchived = false } = {}) {
+    async listSuppliers({ q = '', specialty = '', includeArchived = false } = {}) {
       const searchTerm = buildSearchText(q);
       return supplierRepo.list({ searchTerm, specialty, includeArchived });
     },
 
-    getSupplier(supplierId) {
-      const supplier = supplierRepo.findById(supplierId);
+    async getSupplier(supplierId) {
+      const supplier = await supplierRepo.findById(supplierId);
       if (!supplier) {
         throw new NotFoundError('Fornecedor não encontrado.');
       }
       return supplier;
     },
 
-    createSupplier(input) {
+    async createSupplier(input) {
       const validated = validateSupplierInput(input);
       const now = new Date().toISOString();
 
@@ -34,8 +34,8 @@ export function createSupplierUseCases({ db, supplierRepo }) {
       });
     },
 
-    updateSupplier(supplierId, input) {
-      const existing = supplierRepo.findById(supplierId);
+    async updateSupplier(supplierId, input) {
+      const existing = await supplierRepo.findById(supplierId);
       if (!existing) {
         throw new NotFoundError('Fornecedor não encontrado.');
       }
@@ -59,8 +59,8 @@ export function createSupplierUseCases({ db, supplierRepo }) {
       });
     },
 
-    archiveSupplier(supplierId, archived) {
-      const existing = supplierRepo.findById(supplierId);
+    async archiveSupplier(supplierId, archived) {
+      const existing = await supplierRepo.findById(supplierId);
       if (!existing) {
         throw new NotFoundError('Fornecedor não encontrado.');
       }
@@ -68,14 +68,14 @@ export function createSupplierUseCases({ db, supplierRepo }) {
       return supplierRepo.setArchived(supplierId, Boolean(archived), new Date().toISOString());
     },
 
-    listSpecialties() {
+    async listSpecialties() {
       return supplierRepo.listSpecialties();
     },
 
-    createSpecialty(input) {
+    async createSpecialty(input) {
       const { name, nameNormalized } = validateSpecialtyInput(input);
 
-      const duplicate = supplierRepo.findSpecialtyByNormalizedName(nameNormalized);
+      const duplicate = await supplierRepo.findSpecialtyByNormalizedName(nameNormalized);
       if (duplicate) {
         throw new ConflictError(
           'DUPLICATE_SPECIALTY',
@@ -91,16 +91,16 @@ export function createSupplierUseCases({ db, supplierRepo }) {
       });
     },
 
-    renameSpecialty(specialtyId, input) {
+    async renameSpecialty(specialtyId, input) {
       const { name, nameNormalized } = validateSpecialtyInput(input);
 
-      return runInTransaction(db, () => {
-        const existing = supplierRepo.findSpecialtyById(specialtyId);
+      return runTransaction(db, async () => {
+        const existing = await supplierRepo.findSpecialtyById(specialtyId);
         if (!existing) {
           throw new NotFoundError('Especialidade não encontrada.');
         }
 
-        const duplicate = supplierRepo.findSpecialtyByNormalizedName(nameNormalized);
+        const duplicate = await supplierRepo.findSpecialtyByNormalizedName(nameNormalized);
         if (duplicate && duplicate.id !== specialtyId) {
           throw new ConflictError(
             'DUPLICATE_SPECIALTY',
@@ -108,8 +108,8 @@ export function createSupplierUseCases({ db, supplierRepo }) {
           );
         }
 
-        const updated = supplierRepo.renameSpecialty(specialtyId, { name, nameNormalized });
-        supplierRepo.propagateSpecialtyRename(
+        const updated = await supplierRepo.renameSpecialty(specialtyId, { name, nameNormalized });
+        await supplierRepo.propagateSpecialtyRename(
           existing.nameNormalized,
           name,
           new Date().toISOString()
@@ -118,20 +118,20 @@ export function createSupplierUseCases({ db, supplierRepo }) {
       });
     },
 
-    deleteSpecialty(specialtyId) {
-      return runInTransaction(db, () => {
-        const existing = supplierRepo.findSpecialtyById(specialtyId);
+    async deleteSpecialty(specialtyId) {
+      return runTransaction(db, async () => {
+        const existing = await supplierRepo.findSpecialtyById(specialtyId);
         if (!existing) {
           throw new NotFoundError('Especialidade não encontrada.');
         }
 
         const now = new Date().toISOString();
-        const unlinkedSuppliersCount = supplierRepo.unlinkSpecialtyFromSuppliers(
+        const unlinkedSuppliersCount = await supplierRepo.unlinkSpecialtyFromSuppliers(
           existing.nameNormalized,
           now
         );
 
-        supplierRepo.deleteSpecialty(specialtyId);
+        await supplierRepo.deleteSpecialty(specialtyId);
 
         return {
           removed: true,

@@ -1,3 +1,5 @@
+import { createSqlExecutor } from '../executor-sql.js';
+
 function mapCustomerRow(row) {
   if (!row) {
     return null;
@@ -9,7 +11,7 @@ function mapCustomerRow(row) {
     nickname: row.nickname,
     phone: row.phone,
     notes: row.notes,
-    isArchived: row.is_archived === 1,
+    isArchived: Boolean(row.is_archived),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     ...(row.vehicle_count !== undefined ? { vehicleCount: Number(row.vehicle_count) } : {})
@@ -17,54 +19,29 @@ function mapCustomerRow(row) {
 }
 
 export function createCustomerRepository(db) {
-  const selectByIdStmt = db.prepare(`
-    SELECT c.*,
-           (SELECT COUNT(*) FROM vehicles v WHERE v.customer_id = c.id AND v.is_archived = 0) AS vehicle_count
-    FROM customers c
-    WHERE c.id = ?
-  `);
-
-  const insertStmt = db.prepare(`
-    INSERT INTO customers (id, full_name, nickname, phone, notes, search_text, is_archived, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
-  `);
-
-  const updateStmt = db.prepare(`
-    UPDATE customers
-    SET full_name = ?, nickname = ?, phone = ?, notes = ?, search_text = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const setArchivedStmt = db.prepare(`
-    UPDATE customers
-    SET is_archived = ?, updated_at = ?
-    WHERE id = ?
-  `);
-
-  const countOrdersStmt = db.prepare(`
-    SELECT COUNT(*) AS total
-    FROM service_orders
-    WHERE customer_id = ?
-       OR vehicle_id IN (SELECT id FROM vehicles WHERE customer_id = ?)
-  `);
-
-  const countVehiclesStmt = db.prepare(`
-    SELECT COUNT(*) AS total FROM vehicles WHERE customer_id = ?
-  `);
-
-  const deleteStmt = db.prepare('DELETE FROM customers WHERE id = ?');
+  const sql = createSqlExecutor(db);
 
   return {
-    findById(id) {
-      return mapCustomerRow(selectByIdStmt.get(id));
+    async findById(id) {
+      const row = await sql.get(
+        `
+        SELECT c.*,
+               (SELECT COUNT(*) FROM vehicles v WHERE v.customer_id = c.id AND v.is_archived = ?) AS vehicle_count
+        FROM customers c
+        WHERE c.id = ?
+        `,
+        [sql.bool(false), id]
+      );
+      return mapCustomerRow(row);
     },
 
-    list({ searchTerm = '', includeArchived = false } = {}) {
+    async list({ searchTerm = '', includeArchived = false } = {}) {
       const conditions = [];
-      const params = [];
+      const params = [sql.bool(false)];
 
       if (!includeArchived) {
-        conditions.push('c.is_archived = 0');
+        conditions.push('c.is_archived = ?');
+        params.push(sql.bool(false));
       }
 
       if (searchTerm) {
@@ -82,63 +59,96 @@ export function createCustomerRepository(db) {
       }
 
       const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      const rows = db
-        .prepare(`
-          SELECT c.*,
-                 (SELECT COUNT(*) FROM vehicles v WHERE v.customer_id = c.id AND v.is_archived = 0) AS vehicle_count
-          FROM customers c
-          ${whereClause}
-          ORDER BY c.is_archived ASC, c.full_name COLLATE NOCASE ASC
-        `)
-        .all(...params);
+      const rows = await sql.all(
+        `
+        SELECT c.*,
+               (SELECT COUNT(*) FROM vehicles v WHERE v.customer_id = c.id AND v.is_archived = ?) AS vehicle_count
+        FROM customers c
+        ${whereClause}
+        ORDER BY c.is_archived ASC, LOWER(c.full_name) ASC
+        `,
+        params
+      );
 
       return rows.map(mapCustomerRow);
     },
 
-    create(customer) {
-      insertStmt.run(
-        customer.id,
-        customer.fullName,
-        customer.nickname,
-        customer.phone,
-        customer.notes,
-        customer.searchText,
-        customer.createdAt,
-        customer.updatedAt
+    async create(customer) {
+      await sql.run(
+        `
+        INSERT INTO customers (id, full_name, nickname, phone, notes, search_text, is_archived, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `,
+        [
+          customer.id,
+          customer.fullName,
+          customer.nickname,
+          customer.phone,
+          customer.notes,
+          customer.searchText,
+          sql.bool(false),
+          customer.createdAt,
+          customer.updatedAt
+        ]
       );
       return this.findById(customer.id);
     },
 
-    update(customer) {
-      updateStmt.run(
-        customer.fullName,
-        customer.nickname,
-        customer.phone,
-        customer.notes,
-        customer.searchText,
-        customer.updatedAt,
-        customer.id
+    async update(customer) {
+      await sql.run(
+        `
+        UPDATE customers
+        SET full_name = ?, nickname = ?, phone = ?, notes = ?, search_text = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [
+          customer.fullName,
+          customer.nickname,
+          customer.phone,
+          customer.notes,
+          customer.searchText,
+          customer.updatedAt,
+          customer.id
+        ]
       );
       return this.findById(customer.id);
     },
 
-    setArchived(id, archived, updatedAt) {
-      setArchivedStmt.run(archived ? 1 : 0, updatedAt, id);
+    async setArchived(id, archived, updatedAt) {
+      await sql.run(
+        `
+        UPDATE customers
+        SET is_archived = ?, updated_at = ?
+        WHERE id = ?
+        `,
+        [sql.bool(archived), updatedAt, id]
+      );
       return this.findById(id);
     },
 
-    hasLinkedServiceOrders(id) {
-      const row = countOrdersStmt.get(id, id);
+    async hasLinkedServiceOrders(id) {
+      const row = await sql.get(
+        `
+        SELECT COUNT(*) AS total
+        FROM service_orders
+        WHERE customer_id = ?
+           OR vehicle_id IN (SELECT id FROM vehicles WHERE customer_id = ?)
+        `,
+        [id, id]
+      );
       return Number(row.total) > 0;
     },
 
-    hasLinkedVehicles(id) {
-      const row = countVehiclesStmt.get(id);
+    async hasLinkedVehicles(id) {
+      const row = await sql.get(
+        'SELECT COUNT(*) AS total FROM vehicles WHERE customer_id = ?',
+        [id]
+      );
       return Number(row.total) > 0;
     },
 
-    deletePermanently(id) {
-      deleteStmt.run(id);
+    async deletePermanently(id) {
+      await sql.run('DELETE FROM customers WHERE id = ?', [id]);
     }
   };
 }

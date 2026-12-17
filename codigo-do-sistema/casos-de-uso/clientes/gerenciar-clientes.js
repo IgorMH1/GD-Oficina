@@ -5,22 +5,22 @@ import { validateCustomerInput } from '../../regras-da-oficina/validadores/valid
 
 export function createCustomerUseCases({ customerRepo, vehicleRepo }) {
   return {
-    listCustomers({ q = '', includeArchived = false } = {}) {
+    async listCustomers({ q = '', includeArchived = false } = {}) {
       const searchTerm = buildSearchText(q);
       return customerRepo.list({ searchTerm, includeArchived });
     },
 
-    getCustomerWithVehicles(customerId) {
-      const customer = customerRepo.findById(customerId);
+    async getCustomerWithVehicles(customerId) {
+      const customer = await customerRepo.findById(customerId);
       if (!customer) {
         throw new NotFoundError('Cliente não encontrado.');
       }
 
-      const vehicles = vehicleRepo.list({ customerId, includeArchived: true });
+      const vehicles = await vehicleRepo.list({ customerId, includeArchived: true });
       return { customer, vehicles };
     },
 
-    createCustomer(input) {
+    async createCustomer(input) {
       const validated = validateCustomerInput(input);
       const now = new Date().toISOString();
 
@@ -32,8 +32,8 @@ export function createCustomerUseCases({ customerRepo, vehicleRepo }) {
       });
     },
 
-    updateCustomer(customerId, input) {
-      const existing = customerRepo.findById(customerId);
+    async updateCustomer(customerId, input) {
+      const existing = await customerRepo.findById(customerId);
       if (!existing) {
         throw new NotFoundError('Cliente não encontrado.');
       }
@@ -53,8 +53,8 @@ export function createCustomerUseCases({ customerRepo, vehicleRepo }) {
       });
     },
 
-    archiveCustomer(customerId, archived) {
-      const existing = customerRepo.findById(customerId);
+    async archiveCustomer(customerId, archived) {
+      const existing = await customerRepo.findById(customerId);
       if (!existing) {
         throw new NotFoundError('Cliente não encontrado.');
       }
@@ -62,27 +62,27 @@ export function createCustomerUseCases({ customerRepo, vehicleRepo }) {
       return customerRepo.setArchived(customerId, Boolean(archived), new Date().toISOString());
     },
 
-    deleteCustomer(customerId) {
-      const existing = customerRepo.findById(customerId);
+    async deleteCustomer(customerId) {
+      const existing = await customerRepo.findById(customerId);
       if (!existing) {
         throw new NotFoundError('Cliente não encontrado.');
       }
 
-      if (customerRepo.hasLinkedServiceOrders(customerId)) {
+      if (await customerRepo.hasLinkedServiceOrders(customerId)) {
         throw new ConflictError(
           'ARCHIVE_ONLY_ALLOWED',
           'Este cadastro já tem serviços registrados. Use a opção Arquivar.'
         );
       }
 
-      if (customerRepo.hasLinkedVehicles(customerId)) {
+      if (await customerRepo.hasLinkedVehicles(customerId)) {
         throw new ConflictError(
           'ARCHIVE_ONLY_ALLOWED',
           'Este cliente possui veículos vinculados. Arquive o cadastro ou transfira os carros primeiro.'
         );
       }
 
-      customerRepo.deletePermanently(customerId);
+      await customerRepo.deletePermanently(customerId);
     }
   };
 }

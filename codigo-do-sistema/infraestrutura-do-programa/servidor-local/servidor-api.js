@@ -28,7 +28,6 @@ import { registerInventoryRoutes } from './rotas/rotas-estoque.js';
 import { registerServiceOrderRoutes } from './rotas/rotas-ordens-de-servico.js';
 import { registerDashboardAndBackupRoutes } from './rotas/rotas-painel-e-backup.js';
 
-
 const APP_VERSION = '1.2.0';
 
 function safeCompare(a, b) {
@@ -113,11 +112,13 @@ export function createServer({ db, paths, staticDir, loggerInstance } = {}) {
   });
 
   app.get('/api/v1/health', async () => {
-    const integrity = db.prepare('SELECT 1 AS ok').get();
+    const integrity = db.isPostgres
+      ? await db.get('SELECT 1 AS ok')
+      : db.prepare('SELECT 1 AS ok').get();
     return {
       status: 'ok',
       version: APP_VERSION,
-      dbReady: integrity?.ok === 1
+      dbReady: Number(integrity?.ok) === 1
     };
   });
 
