@@ -3,11 +3,15 @@ import { BotaoDeAcao } from '../componentes/BotaoDeAcao.jsx';
 import { JanelaDeConfirmacao } from '../componentes/JanelaDeConfirmacao.jsx';
 import {
   apiRequest,
-  formatCentsForInput,
   formatCurrencyFromCents,
   formatDatePtBr,
   parseReaisToCents
 } from '../servicos/cliente-api.js';
+import {
+  formatCentsToCurrencyInput,
+  formatPhoneDisplay,
+  maskCurrencyBr
+} from '../servicos/mascaras-de-entrada.js';
 
 const DEFAULT_CATEGORIES = [
   'Óleos e Filtros',
@@ -71,7 +75,10 @@ function sortItems(items, sortConfig) {
 
   return [...items].sort((a, b) => {
     if (key === 'partCode') {
-      return (a.partCode || '').localeCompare(b.partCode || '', 'pt-BR', { sensitivity: 'base' }) * factor;
+      return (
+        (a.partCode || '').localeCompare(b.partCode || '', 'pt-BR', { sensitivity: 'base' }) *
+        factor
+      );
     }
     if (key === 'minQuantity') {
       return (a.minQuantity - b.minQuantity) * factor;
@@ -277,7 +284,7 @@ export function EstoqueDePecas() {
     if (costPriceCents < 0) {
       setFeedback({
         type: 'error',
-        text: 'Informe um preço de custo válido em reais (ex.: 45,50).'
+        text: 'Informe um preço de custo válido em reais (ex.: R$ 45,50).'
       });
       return;
     }
@@ -409,7 +416,7 @@ export function EstoqueDePecas() {
       partCode: part.partCode || '',
       quantityOnHand: String(part.quantityOnHand),
       minQuantity: String(part.minQuantity),
-      costPriceReais: formatCentsForInput(part.costPriceCents),
+      costPriceReais: formatCentsToCurrencyInput(part.costPriceCents),
       preferredSupplierId: part.preferredSupplierId || ''
     });
     setEditingPartId(part.id);
@@ -536,9 +543,7 @@ export function EstoqueDePecas() {
                 min="0"
                 className="text-input tabular-nums"
                 value={partForm.minQuantity}
-                onChange={(event) =>
-                  setPartForm({ ...partForm, minQuantity: event.target.value })
-                }
+                onChange={(event) => setPartForm({ ...partForm, minQuantity: event.target.value })}
               />
             </div>
 
@@ -548,11 +553,13 @@ export function EstoqueDePecas() {
               </label>
               <input
                 id="part-cost"
+                type="text"
+                inputMode="numeric"
                 className="text-input tabular-nums"
-                placeholder="Ex.: 45,00"
+                placeholder="R$ 0,00"
                 value={partForm.costPriceReais}
                 onChange={(event) =>
-                  setPartForm({ ...partForm, costPriceReais: event.target.value })
+                  setPartForm({ ...partForm, costPriceReais: maskCurrencyBr(event.target.value) })
                 }
               />
             </div>
@@ -828,7 +835,10 @@ export function EstoqueDePecas() {
                         <td className="col-product">
                           <span className="inventory-product-name">{part.name}</span>
                           {part.isArchived && (
-                            <span className="inventory-mini-pill status-badge--info" style={{ marginLeft: 8 }}>
+                            <span
+                              className="inventory-mini-pill status-badge--info"
+                              style={{ marginLeft: 8 }}
+                            >
                               Arquivada
                             </span>
                           )}
@@ -951,7 +961,7 @@ export function EstoqueDePecas() {
                   onClick={() => {
                     setMovementMode('in');
                     setMovementQty('1');
-                    setMovementNewCostReais(formatCentsForInput(activePart.costPriceCents));
+                    setMovementNewCostReais(formatCentsToCurrencyInput(activePart.costPriceCents));
                     setMovementReason('Compra de reposição');
                   }}
                 />
@@ -1031,9 +1041,14 @@ export function EstoqueDePecas() {
                       </label>
                       <input
                         id="movement-cost"
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="R$ 0,00"
                         className="text-input tabular-nums"
                         value={movementNewCostReais}
-                        onChange={(event) => setMovementNewCostReais(event.target.value)}
+                        onChange={(event) =>
+                          setMovementNewCostReais(maskCurrencyBr(event.target.value))
+                        }
                       />
                     </div>
                   ) : (
@@ -1113,7 +1128,8 @@ export function EstoqueDePecas() {
                       : ''}
                   </p>
                   <p className="phone-highlight tabular-nums">
-                    {activePart.preferredSupplier.phonePrimary || 'Telefone não cadastrado'}
+                    {formatPhoneDisplay(activePart.preferredSupplier.phonePrimary) ||
+                      'Telefone não cadastrado'}
                   </p>
                   {activePart.preferredSupplier.notes && (
                     <p className="helper-text">{activePart.preferredSupplier.notes}</p>

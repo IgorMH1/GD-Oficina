@@ -3,11 +3,20 @@ import { BotaoDeAcao } from '../componentes/BotaoDeAcao.jsx';
 import { ReciboOrdemDeServico } from './ReciboOrdemDeServico.jsx';
 import {
   apiRequest,
-  formatCentsForInput,
   formatCurrencyFromCents,
   formatDatePtBr,
   parseReaisToCents
 } from '../servicos/cliente-api.js';
+import {
+  formatCentsToCurrencyInput,
+  formatPhoneDisplay,
+  maskCurrencyBr,
+  maskMileageKm,
+  maskPhoneBr,
+  maskVehiclePlate,
+  maskVehicleYear,
+  parseMileageKm
+} from '../servicos/mascaras-de-entrada.js';
 
 const STATUS_TABS = [
   { id: 'open', label: 'Em Aberto' },
@@ -116,11 +125,15 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
 
   const syncDetailFieldsFromOrder = useCallback((order) => {
     setDetailFields({
-      entryMileageKm: order.entryMileageKm !== null ? String(order.entryMileageKm) : '',
+      entryMileageKm:
+        order.entryMileageKm !== null && order.entryMileageKm !== undefined
+          ? maskMileageKm(order.entryMileageKm)
+          : '',
       dueDate: order.dueDate || '',
       problemDescription: order.problemDescription || '',
       internalNotes: order.internalNotes || '',
-      discountReais: order.discountCents > 0 ? formatCentsForInput(order.discountCents) : ''
+      discountReais:
+        order.discountCents > 0 ? formatCentsToCurrencyInput(order.discountCents) : ''
     });
   }, []);
 
@@ -249,7 +262,7 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
     }
 
     const payload = {
-      entryMileageKm: createFields.entryMileageKm === '' ? null : Number(createFields.entryMileageKm),
+      entryMileageKm: parseMileageKm(createFields.entryMileageKm),
       problemDescription: createFields.problemDescription,
       dueDate: createFields.dueDate || null,
       initialStatus: createFields.initialStatus
@@ -315,8 +328,7 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
         const updated = await apiRequest(`/api/v1/service-orders/${orderId}`, {
           method: 'PATCH',
           body: {
-            entryMileageKm:
-              nextFields.entryMileageKm === '' ? null : Number(nextFields.entryMileageKm),
+            entryMileageKm: parseMileageKm(nextFields.entryMileageKm),
             dueDate: nextFields.dueDate || null,
             problemDescription: nextFields.problemDescription,
             internalNotes: nextFields.internalNotes,
@@ -344,7 +356,7 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
 
     const priceCents = parseReaisToCents(laborForm.priceReais);
     if (priceCents < 0) {
-      setFeedback({ type: 'error', text: 'Informe um valor válido em reais (ex.: 150,00).' });
+      setFeedback({ type: 'error', text: 'Informe um valor válido em reais (ex.: R$ 150,00).' });
       return;
     }
 
@@ -376,7 +388,7 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
       await apiRequest(`/api/v1/service-orders/${orderDetails.order.id}/labor/${itemId}`, {
         method: 'DELETE'
       });
-      await loadOrderDetails(orderDetails.order.id);
+await loadOrderDetails(orderDetails.order.id);
       await loadOrders();
     } catch (error) {
       setFeedback({ type: 'error', text: error.message });
@@ -627,7 +639,7 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
                         if (vehicle.lastMileageKm !== null) {
                           setCreateFields((prev) => ({
                             ...prev,
-                            entryMileageKm: String(vehicle.lastMileageKm)
+                            entryMileageKm: maskMileageKm(vehicle.lastMileageKm)
                           }));
                         }
                       }}
@@ -655,7 +667,7 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
                     setSelectedVehicle(null);
                     setInlineForm({
                       ...EMPTY_INLINE_FORM,
-                      plate: vehicleSearch.trim().toUpperCase()
+                      plate: maskVehiclePlate(vehicleSearch)
                     });
                   }}
                 />
@@ -694,10 +706,14 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
                   </label>
                   <input
                     id="inline-customer-phone"
+                    type="tel"
+                    inputMode="tel"
+                    maxLength={15}
+                    placeholder="(11) 99999-9999"
                     className="text-input tabular-nums"
                     value={inlineForm.phone}
                     onChange={(event) =>
-                      setInlineForm({ ...inlineForm, phone: event.target.value })
+                      setInlineForm({ ...inlineForm, phone: maskPhoneBr(event.target.value) })
                     }
                   />
                 </div>
@@ -707,11 +723,12 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
                   </label>
                   <input
                     id="inline-vehicle-plate"
+                    maxLength={8}
                     className="text-input tabular-nums"
                     placeholder="ABC-1234 ou ABC1D23"
                     value={inlineForm.plate}
                     onChange={(event) =>
-                      setInlineForm({ ...inlineForm, plate: event.target.value })
+                      setInlineForm({ ...inlineForm, plate: maskVehiclePlate(event.target.value) })
                     }
                   />
                 </div>
@@ -748,11 +765,14 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
                   </label>
                   <input
                     id="inline-vehicle-year"
-                    type="number"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    placeholder="Ex.: 2018"
                     className="text-input tabular-nums"
                     value={inlineForm.year}
                     onChange={(event) =>
-                      setInlineForm({ ...inlineForm, year: event.target.value })
+                      setInlineForm({ ...inlineForm, year: maskVehicleYear(event.target.value) })
                     }
                   />
                 </div>
@@ -770,12 +790,16 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
               </label>
               <input
                 id="new-os-km"
-                type="number"
-                min="0"
+                type="text"
+                inputMode="numeric"
+                placeholder="Ex.: 120.000"
                 className="text-input tabular-nums"
                 value={createFields.entryMileageKm}
                 onChange={(event) =>
-                  setCreateFields({ ...createFields, entryMileageKm: event.target.value })
+                  setCreateFields({
+                    ...createFields,
+                    entryMileageKm: maskMileageKm(event.target.value)
+                  })
                 }
               />
             </div>
@@ -869,7 +893,7 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
                 .filter(Boolean)
                 .join(' ')}{' '}
               • Cliente: <strong>{order.customer.fullName}</strong>
-              {order.customer.phone ? ` (${order.customer.phone})` : ''}
+              {order.customer.phone ? ` (${formatPhoneDisplay(order.customer.phone)})` : ''}
             </p>
           </div>
 
@@ -985,12 +1009,14 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
               </label>
               <input
                 id="detail-os-km"
-                type="number"
-                min="0"
+                type="text"
+                inputMode="numeric"
                 disabled={isLocked}
                 className="text-input tabular-nums"
                 value={detailFields.entryMileageKm}
-                onChange={(event) => handleDetailFieldChange('entryMileageKm', event.target.value)}
+                onChange={(event) =>
+                  handleDetailFieldChange('entryMileageKm', maskMileageKm(event.target.value))
+                }
               />
             </div>
             <div>
@@ -1075,12 +1101,14 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
                   </label>
                   <input
                     id="labor-price"
+                    type="text"
+                    inputMode="numeric"
                     className="text-input tabular-nums"
                     required
-                    placeholder="Ex.: 150,00"
+                    placeholder="R$ 0,00"
                     value={laborForm.priceReais}
                     onChange={(event) =>
-                      setLaborForm({ ...laborForm, priceReais: event.target.value })
+                      setLaborForm({ ...laborForm, priceReais: maskCurrencyBr(event.target.value) })
                     }
                   />
                 </div>
@@ -1220,7 +1248,7 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
                           partName: found ? found.name : '',
                           unitPriceReais:
                             found && found.salePriceCents > 0
-                              ? formatCentsForInput(found.salePriceCents)
+                              ? formatCentsToCurrencyInput(found.salePriceCents)
                               : ''
                         });
                       }}
@@ -1255,12 +1283,17 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
                     </label>
                     <input
                       id="os-part-price"
+                      type="text"
+                      inputMode="numeric"
                       required
-                      placeholder="Ex.: 80,00"
+                      placeholder="R$ 0,00"
                       className="text-input tabular-nums"
                       value={partForm.unitPriceReais}
                       onChange={(event) =>
-                        setPartForm({ ...partForm, unitPriceReais: event.target.value })
+                        setPartForm({
+                          ...partForm,
+                          unitPriceReais: maskCurrencyBr(event.target.value)
+                        })
                       }
                     />
                   </div>
@@ -1304,12 +1337,17 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
                     </label>
                     <input
                       id="os-part-price"
+                      type="text"
+                      inputMode="numeric"
                       required
                       className="text-input tabular-nums"
-                      placeholder="Ex.: 240,00"
+                      placeholder="R$ 0,00"
                       value={partForm.unitPriceReais}
                       onChange={(event) =>
-                        setPartForm({ ...partForm, unitPriceReais: event.target.value })
+                        setPartForm({
+                          ...partForm,
+                          unitPriceReais: maskCurrencyBr(event.target.value)
+                        })
                       }
                     />
                   </div>
@@ -1390,10 +1428,15 @@ export function ServicosOS({ initialOrderId, openNewOrderOnMount, onClearExterna
               </label>
               <input
                 id="detail-os-discount"
+                type="text"
+                inputMode="numeric"
+                placeholder="R$ 0,00"
                 disabled={isLocked}
                 className="text-input tabular-nums"
                 value={detailFields.discountReais}
-                onChange={(event) => handleDetailFieldChange('discountReais', event.target.value)}
+                onChange={(event) =>
+                  handleDetailFieldChange('discountReais', maskCurrencyBr(event.target.value))
+                }
               />
             </div>
             <div className="total-highlight-box tabular-nums">

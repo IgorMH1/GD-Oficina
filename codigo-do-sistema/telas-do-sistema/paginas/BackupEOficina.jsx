@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { BotaoDeAcao } from '../componentes/BotaoDeAcao.jsx';
 import { apiRequest, formatDatePtBr } from '../servicos/cliente-api.js';
+import { maskPhoneBr } from '../servicos/mascaras-de-entrada.js';
 
 export function BackupEOficina() {
   const [statusData, setStatusData] = useState(null);
@@ -16,7 +17,7 @@ export function BackupEOficina() {
     setStatusData(data);
     setSettingsForm({
       workshopName: data.settings.workshopName || '',
-      phone: data.settings.phone || '',
+      phone: maskPhoneBr(data.settings.phone || ''),
       address: data.settings.address || ''
     });
   }, []);
@@ -91,11 +92,14 @@ export function BackupEOficina() {
               </label>
               <input
                 id="settings-phone"
+                type="tel"
+                inputMode="tel"
+                maxLength={15}
                 className="text-input tabular-nums"
-                placeholder="(11) 99999-0000"
+                placeholder="(11) 99999-9999"
                 value={settingsForm.phone}
                 onChange={(event) =>
-                  setSettingsForm({ ...settingsForm, phone: event.target.value })
+                  setSettingsForm({ ...settingsForm, phone: maskPhoneBr(event.target.value) })
                 }
               />
             </div>

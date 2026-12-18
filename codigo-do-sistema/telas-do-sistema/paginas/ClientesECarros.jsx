@@ -6,6 +6,14 @@ import {
   formatCurrencyFromCents,
   formatDatePtBr
 } from '../servicos/cliente-api.js';
+import {
+  formatPhoneDisplay,
+  maskMileageKm,
+  maskPhoneBr,
+  maskVehiclePlate,
+  maskVehicleYear,
+  parseMileageKm
+} from '../servicos/mascaras-de-entrada.js';
 
 const EMPTY_CUSTOMER_FORM = { fullName: '', nickname: '', phone: '', notes: '' };
 const EMPTY_VEHICLE_FORM = {
@@ -157,6 +165,8 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
     try {
       const payload = {
         ...vehicleForm,
+        year: vehicleForm.year === '' ? null : Number(vehicleForm.year),
+        lastMileageKm: parseMileageKm(vehicleForm.lastMileageKm),
         customerId: selectedCustomerId
       };
 
@@ -331,11 +341,14 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
               </label>
               <input
                 id="customer-phone"
+                type="tel"
+                inputMode="tel"
+                maxLength={15}
                 className="text-input tabular-nums"
-                placeholder="(11) 99999-0000"
+                placeholder="(11) 99999-9999"
                 value={customerForm.phone}
                 onChange={(event) =>
-                  setCustomerForm({ ...customerForm, phone: event.target.value })
+                  setCustomerForm({ ...customerForm, phone: maskPhoneBr(event.target.value) })
                 }
               />
             </div>
@@ -405,7 +418,8 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
                     {customer.nickname ? ` (${customer.nickname})` : ''}
                   </strong>
                   <span className="helper-text tabular-nums">
-                    {customer.phone || 'Sem telefone'} • {customer.vehicleCount} carro(s)
+                    {formatPhoneDisplay(customer.phone) || 'Sem telefone'} • {customer.vehicleCount}{' '}
+                    carro(s)
                     {customer.isArchived ? ' • Arquivado' : ''}
                   </span>
                 </button>
@@ -433,7 +447,8 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
                         : ''}
                     </h3>
                     <p className="phone-highlight tabular-nums">
-                      {selectedDetails.customer.phone || 'Telefone não informado'}
+                      {formatPhoneDisplay(selectedDetails.customer.phone) ||
+                        'Telefone não informado'}
                     </p>
                     {selectedDetails.customer.notes && (
                       <p className="helper-text">{selectedDetails.customer.notes}</p>
@@ -448,7 +463,7 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
                         setCustomerForm({
                           fullName: selectedDetails.customer.fullName,
                           nickname: selectedDetails.customer.nickname,
-                          phone: selectedDetails.customer.phone,
+                          phone: maskPhoneBr(selectedDetails.customer.phone),
                           notes: selectedDetails.customer.notes
                         });
                         setCustomerFormMode('edit');
@@ -493,7 +508,11 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
                 </div>
 
                 {vehicleFormMode && (
-                  <form className="subpanel-form" onSubmit={handleSaveVehicle} data-testid="vehicle-form">
+                  <form
+                    className="subpanel-form"
+                    onSubmit={handleSaveVehicle}
+                    data-testid="vehicle-form"
+                  >
                     <h4>{vehicleFormMode === 'edit' ? 'Editar Carro' : 'Novo Carro'}</h4>
                     <div className="form-grid">
                       <div>
@@ -502,11 +521,15 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
                         </label>
                         <input
                           id="vehicle-plate"
+                          maxLength={8}
                           className="text-input tabular-nums"
-                          placeholder="Deixe vazio se placa pendente"
+                          placeholder="ABC-1234 ou ABC1D23"
                           value={vehicleForm.plate}
                           onChange={(event) =>
-                            setVehicleForm({ ...vehicleForm, plate: event.target.value })
+                            setVehicleForm({
+                              ...vehicleForm,
+                              plate: maskVehiclePlate(event.target.value)
+                            })
                           }
                         />
                       </div>
@@ -544,11 +567,17 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
                         </label>
                         <input
                           id="vehicle-year"
-                          type="number"
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          placeholder="Ex.: 2018"
                           className="text-input tabular-nums"
                           value={vehicleForm.year}
                           onChange={(event) =>
-                            setVehicleForm({ ...vehicleForm, year: event.target.value })
+                            setVehicleForm({
+                              ...vehicleForm,
+                              year: maskVehicleYear(event.target.value)
+                            })
                           }
                         />
                       </div>
@@ -571,11 +600,16 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
                         </label>
                         <input
                           id="vehicle-km"
-                          type="number"
+                          type="text"
+                          inputMode="numeric"
+                          placeholder="Ex.: 120.000"
                           className="text-input tabular-nums"
                           value={vehicleForm.lastMileageKm}
                           onChange={(event) =>
-                            setVehicleForm({ ...vehicleForm, lastMileageKm: event.target.value })
+                            setVehicleForm({
+                              ...vehicleForm,
+                              lastMileageKm: maskMileageKm(event.target.value)
+                            })
                           }
                         />
                       </div>
@@ -595,7 +629,12 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
                       </div>
                     </div>
                     <div className="button-row">
-                      <BotaoDeAcao label="Salvar Carro" type="submit" variant="success" fullWidth={false} />
+                      <BotaoDeAcao
+                        label="Salvar Carro"
+                        type="submit"
+                        variant="success"
+                        fullWidth={false}
+                      />
                       <BotaoDeAcao
                         label="Cancelar"
                         variant="secondary"
@@ -642,13 +681,17 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
                             fullWidth={false}
                             onClick={() => {
                               setVehicleForm({
-                                plate: vehicle.plateDisplay || '',
+                                plate: maskVehiclePlate(vehicle.plateDisplay || ''),
                                 brand: vehicle.brand || '',
                                 model: vehicle.model || '',
-                                year: vehicle.year ?? '',
+                                year: vehicle.year ? maskVehicleYear(vehicle.year) : '',
                                 color: vehicle.color || '',
                                 engineInfo: vehicle.engineInfo || '',
-                                lastMileageKm: vehicle.lastMileageKm ?? '',
+                                lastMileageKm:
+                                  vehicle.lastMileageKm !== null &&
+                                  vehicle.lastMileageKm !== undefined
+                                    ? maskMileageKm(vehicle.lastMileageKm)
+                                    : '',
                                 notes: vehicle.notes || ''
                               });
                               setEditingVehicleId(vehicle.id);
@@ -672,7 +715,11 @@ export function ClientesECarros({ initialSelection, onClearSelection }) {
                 </div>
 
                 {transferVehicle && (
-                  <form className="subpanel-form" onSubmit={handleConfirmTransfer} data-testid="transfer-form">
+                  <form
+                    className="subpanel-form"
+                    onSubmit={handleConfirmTransfer}
+                    data-testid="transfer-form"
+                  >
                     <h4>
                       Transferir {transferVehicle.plateDisplay || transferVehicle.model} para outro
                       dono

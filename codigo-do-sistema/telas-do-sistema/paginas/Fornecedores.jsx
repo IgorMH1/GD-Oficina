@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { BotaoDeAcao } from '../componentes/BotaoDeAcao.jsx';
 import { JanelaDeConfirmacao } from '../componentes/JanelaDeConfirmacao.jsx';
 import { apiRequest } from '../servicos/cliente-api.js';
+import { formatPhoneDisplay, maskPhoneBr } from '../servicos/mascaras-de-entrada.js';
 
 const EMPTY_SUPPLIER_FORM = {
   companyName: '',
@@ -13,11 +14,25 @@ const EMPTY_SUPPLIER_FORM = {
   notes: ''
 };
 
-function buildRemoveSpecialtyMessage(specialty) {
-  if (specialty.linkedSupplierCount > 0) {
-    return `Tem certeza que deseja remover a especialidade "${specialty.name}"? ${specialty.linkedSupplierCount} fornecedor(es) estão vinculados a esta especialidade e ficarão sem ela ao remover. Nenhum fornecedor será apagado.`;
+function buildRemoveSpecialtiesMessage(selectedSpecialties) {
+  const totalLinked = selectedSpecialties.reduce(
+    (sum, item) => sum + (item.linkedSupplierCount || 0),
+    0
+  );
+
+  if (selectedSpecialties.length === 1) {
+    const [specialty] = selectedSpecialties;
+    if (totalLinked > 0) {
+      return `Tem certeza que deseja remover a especialidade "${specialty.name}"? ${totalLinked} fornecedor(es) estão vinculados a esta especialidade e ficarão sem ela ao remover. Nenhum fornecedor será apagado.`;
+    }
+    return `Tem certeza que deseja remover a especialidade "${specialty.name}"? Ela deixará de aparecer nos filtros e no cadastro de fornecedores.`;
   }
-  return `Tem certeza que deseja remover a especialidade "${specialty.name}"? Ela deixará de aparecer nos filtros e no cadastro de fornecedores.`;
+
+  const namesList = selectedSpecialties.map((item) => `"${item.name}"`).join(', ');
+  if (totalLinked > 0) {
+    return `Tem certeza que deseja remover ${selectedSpecialties.length} especialidades (${namesList})? Há ${totalLinked} vínculo(s) com fornecedores que serão desvinculados com segurança. Nenhum fornecedor será apagado.`;
+  }
+  return `Tem certeza que deseja remover ${selectedSpecialties.length} especialidades (${namesList})? Elas deixarão de aparecer nos filtros e no cadastro de fornecedores.`;
 }
 
 export function Fornecedores() {
@@ -27,7 +42,10 @@ export function Fornecedores() {
   const [activeSpecialty, setActiveSpecialty] = useState('');
   const [showArchived, setShowArchived] = useState(false);
 
+  const [isSpecialtiesModalOpen, setIsSpecialtiesModalOpen] = useState(false);
   const [newSpecialtyName, setNewSpecialtyName] = useState('');
+  const [isRemoveMode, setIsRemoveMode] = useState(false);
+  const [selectedIdsToRemove, setSelectedIdsToRemove] = useState([]);
   const [showManageSpecialties, setShowManageSpecialties] = useState(false);
   const [renamingSpecialtyId, setRenamingSpecialtyId] = useState(null);
   const [renamingSpecialtyText, setRenamingSpecialtyText] = useState('');
@@ -72,6 +90,35 @@ export function Fornecedores() {
     });
   }, [loadSuppliers]);
 
+  const handleCloseSpecialtiesModal = useCallback(() => {
+    setIsSpecialtiesModalOpen(false);
+    setIsRemoveMode(false);
+    setSelectedIdsToRemove([]);
+    setShowManageSpecialties(false);
+    setRenamingSpecialtyId(null);
+    setRenamingSpecialtyText('');
+  }, []);
+
+  useEffect(() => {
+    if (!isSpecialtiesModalOpen && !confirmState) {
+      return undefined;
+    }
+
+    function handleKeyDown(event) {
+      if (event.key !== 'Escape') {
+        return;
+      }
+      if (confirmState) {
+        setConfirmState(null);
+        return;
+      }
+      handleCloseSpecialtiesModal();
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isSpecialtiesModalOpen, confirmState, handleCloseSpecialtiesModal]);
+
   function toggleSpecialtyInForm(specialtyName) {
     setForm((prev) => {
       const exists = prev.specialties.includes(specialtyName);
@@ -82,6 +129,12 @@ export function Fornecedores() {
           : [...prev.specialties, specialtyName]
       };
     });
+  }
+
+  function toggleSpecialtyForRemoval(specialtyId) {
+    setSelectedIdsToRemove((prev) =>
+      prev.includes(specialtyId) ? prev.filter((id) => id !== specialtyId) : [...prev, specialtyId]
+    );
   }
 
   async function handleAddSpecialty(event) {
@@ -152,33 +205,51 @@ export function Fornecedores() {
     }
   }
 
-  function requestDeleteSpecialty(specialty) {
+  function requestDeleteSelectedSpecialties() {
+    const selectedSpecialties = specialtiesList.filter((item) =>
+      selectedIdsToRemove.includes(item.id)
+    );
+    if (selectedSpecialties.length === 0) {
+      return;
+    }
+
     setConfirmState({
-      title: 'Remover especialidade?',
-      message: buildRemoveSpecialtyMessage(specialty),
+      title:
+        selectedSpecialties.length === 1
+          ? 'Remover especialidade?'
+          : `Remover ${selectedSpecialties.length} especialidades?`,
+      message: buildRemoveSpecialtiesMessage(selectedSpecialties),
       confirmLabel: 'Sim, remover',
-      onConfirm: () => handleDeleteSpecialty(specialty)
+      onConfirm: () => handleDeleteSelectedSpecialties(selectedSpecialties)
     });
   }
 
-  async function handleDeleteSpecialty(specialty) {
+  async function handleDeleteSelectedSpecialties(selectedSpecialties) {
     setFeedback(null);
     try {
-      const result = await apiRequest(`/api/v1/supplier-specialties/${specialty.id}`, {
-        method: 'DELETE'
-      });
+      let totalUnlinked = 0;
+      const removedNames = new Set(selectedSpecialties.map((item) => item.name));
 
-      const wasFilteringRemoved = activeSpecialty === specialty.name;
+      for (const specialty of selectedSpecialties) {
+        const result = await apiRequest(`/api/v1/supplier-specialties/${specialty.id}`, {
+          method: 'DELETE'
+        });
+        totalUnlinked += result?.unlinkedSuppliersCount || 0;
+      }
+
+      const wasFilteringRemoved = removedNames.has(activeSpecialty);
       if (wasFilteringRemoved) {
         setActiveSpecialty('');
       }
 
       setForm((prev) => ({
         ...prev,
-        specialties: prev.specialties.filter((tag) => tag !== specialty.name)
+        specialties: prev.specialties.filter((tag) => !removedNames.has(tag))
       }));
 
       setConfirmState(null);
+      setIsRemoveMode(false);
+      setSelectedIdsToRemove([]);
       await loadSpecialties();
 
       if (!wasFilteringRemoved) {
@@ -186,13 +257,18 @@ export function Fornecedores() {
       }
 
       const unlinkedText =
-        result?.unlinkedSuppliersCount > 0
-          ? ` ${result.unlinkedSuppliersCount} fornecedor(es) foram desvinculados com segurança.`
+        totalUnlinked > 0
+          ? ` ${totalUnlinked} vínculo(s) de fornecedor foram removidos com segurança.`
           : '';
+
+      const removedLabel =
+        selectedSpecialties.length === 1
+          ? `Especialidade "${selectedSpecialties[0].name}" removida.`
+          : `${selectedSpecialties.length} especialidades removidas.`;
 
       setFeedback({
         type: 'success',
-        text: `Especialidade "${specialty.name}" removida.${unlinkedText}`
+        text: `${removedLabel}${unlinkedText}`
       });
     } catch (error) {
       setConfirmState(null);
@@ -256,18 +332,34 @@ export function Fornecedores() {
             retíficas.
           </p>
         </div>
-        <BotaoDeAcao
-          label="+ Novo Fornecedor"
-          variant="primary"
-          fullWidth={false}
-          testId="new-supplier-btn"
-          onClick={() => {
-            setFeedback(null);
-            setEditingId(null);
-            setForm(EMPTY_SUPPLIER_FORM);
-            setFormMode('create');
-          }}
-        />
+        <div className="button-row-group">
+          <BotaoDeAcao
+            label="Tipos de Peça / Especialidades"
+            variant="secondary"
+            fullWidth={false}
+            testId="open-specialties-modal-btn"
+            onClick={() => {
+              setFeedback(null);
+              setIsRemoveMode(false);
+              setSelectedIdsToRemove([]);
+              setShowManageSpecialties(false);
+              setRenamingSpecialtyId(null);
+              setIsSpecialtiesModalOpen(true);
+            }}
+          />
+          <BotaoDeAcao
+            label="+ Novo Fornecedor"
+            variant="primary"
+            fullWidth={false}
+            testId="new-supplier-btn"
+            onClick={() => {
+              setFeedback(null);
+              setEditingId(null);
+              setForm(EMPTY_SUPPLIER_FORM);
+              setFormMode('create');
+            }}
+          />
+        </div>
       </div>
 
       {feedback && (
@@ -315,10 +407,15 @@ export function Fornecedores() {
               </label>
               <input
                 id="supplier-phone-primary"
+                type="tel"
+                inputMode="tel"
+                maxLength={15}
                 className="text-input tabular-nums"
-                placeholder="(11) 99999-0000"
+                placeholder="(11) 99999-9999"
                 value={form.phonePrimary}
-                onChange={(event) => setForm({ ...form, phonePrimary: event.target.value })}
+                onChange={(event) =>
+                  setForm({ ...form, phonePrimary: maskPhoneBr(event.target.value) })
+                }
               />
             </div>
             <div>
@@ -327,9 +424,15 @@ export function Fornecedores() {
               </label>
               <input
                 id="supplier-phone-secondary"
+                type="tel"
+                inputMode="tel"
+                maxLength={15}
                 className="text-input tabular-nums"
+                placeholder="(11) 3333-4444"
                 value={form.phoneSecondary}
-                onChange={(event) => setForm({ ...form, phoneSecondary: event.target.value })}
+                onChange={(event) =>
+                  setForm({ ...form, phoneSecondary: maskPhoneBr(event.target.value) })
+                }
               />
             </div>
             <div className="form-grid--full">
@@ -388,147 +491,15 @@ export function Fornecedores() {
               fullWidth={false}
               onClick={() => setFormMode(null)}
             />
-            <BotaoDeAcao label="Salvar Fornecedor" type="submit" variant="primary" fullWidth={false} />
+            <BotaoDeAcao
+              label="Salvar Fornecedor"
+              type="submit"
+              variant="primary"
+              fullWidth={false}
+            />
           </div>
         </form>
       )}
-
-      <section className="panel-card" data-testid="specialties-manager-section">
-        <div className="detail-header">
-          <div>
-            <h3 className="card-title" style={{ marginBottom: 4 }}>
-              Tipos de Peça / Especialidades
-            </h3>
-            <p className="helper-text">
-              Adicione novos tipos ou clique em <strong>✕ Remover</strong> ao lado de qualquer tipo
-              para excluir.
-            </p>
-          </div>
-          {specialtiesList.length > 0 && (
-            <BotaoDeAcao
-              label={showManageSpecialties ? 'Fechar Edição de Nomes' : 'Renomear Tipos'}
-              variant="secondary"
-              fullWidth={false}
-              testId="manage-specialties-btn"
-              onClick={() => {
-                setShowManageSpecialties((prev) => !prev);
-                setRenamingSpecialtyId(null);
-              }}
-            />
-          )}
-        </div>
-
-        <form className="specialty-add-bar" onSubmit={handleAddSpecialty} data-testid="add-specialty-form">
-          <div>
-            <label htmlFor="new-specialty-input" className="field-label">
-              Novo tipo de peça ou especialidade
-            </label>
-            <input
-              id="new-specialty-input"
-              className="text-input"
-              placeholder="Ex.: Escapamento, Injeção Eletrônica, Radiadores..."
-              value={newSpecialtyName}
-              onChange={(event) => setNewSpecialtyName(event.target.value)}
-            />
-          </div>
-          <BotaoDeAcao
-            label="+ Adicionar Tipo"
-            type="submit"
-            variant="primary"
-            fullWidth={false}
-            testId="add-specialty-btn"
-          />
-        </form>
-
-        <div className="specialty-pills-list" data-testid="specialties-removable-list">
-          {specialtiesList.length === 0 ? (
-            <p className="helper-text">Nenhum tipo de peça cadastrado ainda.</p>
-          ) : (
-            specialtiesList.map((item) => (
-              <div key={item.id} className="specialty-pill-item">
-                <span>{item.name}</span>
-                <button
-                  type="button"
-                  className="specialty-pill-remove"
-                  aria-label={`Remover especialidade ${item.name}`}
-                  title={`Remover ${item.name}`}
-                  data-testid={`remove-specialty-${item.name}`}
-                  onClick={() => requestDeleteSpecialty(item)}
-                >
-                  ✕ Remover
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-
-        {showManageSpecialties && specialtiesList.length > 0 && (
-          <div className="specialty-manage-list" data-testid="all-specialties-manage-list">
-            {specialtiesList.map((item) => (
-              <div key={item.id} className="specialty-manage-row">
-                {renamingSpecialtyId === item.id ? (
-                  <>
-                    <div style={{ flex: '1 1 260px' }}>
-                      <label htmlFor={`rename-spec-${item.id}`} className="field-label">
-                        Novo nome para {item.name}
-                      </label>
-                      <input
-                        id={`rename-spec-${item.id}`}
-                        className="text-input"
-                        value={renamingSpecialtyText}
-                        onChange={(event) => setRenamingSpecialtyText(event.target.value)}
-                      />
-                    </div>
-                    <div className="button-row-group">
-                      <BotaoDeAcao
-                        label="Cancelar"
-                        variant="secondary"
-                        fullWidth={false}
-                        onClick={() => setRenamingSpecialtyId(null)}
-                      />
-                      <BotaoDeAcao
-                        label="Salvar Nome"
-                        variant="primary"
-                        fullWidth={false}
-                        onClick={() => handleRenameSpecialty(item)}
-                      />
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div>
-                      <strong>{item.name}</strong>
-                      {item.linkedSupplierCount > 0 && (
-                        <span className="helper-text tabular-nums">
-                          {' '}
-                          • {item.linkedSupplierCount} fornecedor(es)
-                        </span>
-                      )}
-                    </div>
-                    <div className="button-row-group">
-                      <BotaoDeAcao
-                        label="Renomear"
-                        variant="secondary"
-                        fullWidth={false}
-                        onClick={() => {
-                          setRenamingSpecialtyId(item.id);
-                          setRenamingSpecialtyText(item.name);
-                        }}
-                      />
-                      <BotaoDeAcao
-                        label="Remover"
-                        variant="danger"
-                        fullWidth={false}
-                        onClick={() => requestDeleteSpecialty(item)}
-                      />
-                    </div>
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
 
       <section className="panel-card">
         <label htmlFor="supplier-search-input" className="field-label">
@@ -591,10 +562,12 @@ export function Fornecedores() {
                   </p>
                 )}
                 <p className="phone-highlight tabular-nums">
-                  {supplier.phonePrimary || 'Telefone não informado'}
+                  {formatPhoneDisplay(supplier.phonePrimary) || 'Telefone não informado'}
                 </p>
                 {supplier.phoneSecondary && (
-                  <p className="helper-text tabular-nums">Outro: {supplier.phoneSecondary}</p>
+                  <p className="helper-text tabular-nums">
+                    Outro: {formatPhoneDisplay(supplier.phoneSecondary)}
+                  </p>
                 )}
                 {supplier.address && <p className="helper-text">{supplier.address}</p>}
 
@@ -620,8 +593,8 @@ export function Fornecedores() {
                       setForm({
                         companyName: supplier.companyName,
                         contactName: supplier.contactName,
-                        phonePrimary: supplier.phonePrimary,
-                        phoneSecondary: supplier.phoneSecondary,
+                        phonePrimary: maskPhoneBr(supplier.phonePrimary),
+                        phoneSecondary: maskPhoneBr(supplier.phoneSecondary),
                         address: supplier.address,
                         specialties: supplier.specialties,
                         notes: supplier.notes
@@ -652,6 +625,239 @@ export function Fornecedores() {
           )}
         </div>
       </section>
+
+      {isSpecialtiesModalOpen && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="specialties-modal-title"
+          data-testid="specialties-manager-modal"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              handleCloseSpecialtiesModal();
+            }
+          }}
+        >
+          <div
+            className="modal-card"
+            style={{ maxWidth: 720, width: '100%', maxHeight: '85vh', overflowY: 'auto' }}
+            data-testid="specialties-manager-section"
+          >
+            <div className="modal-header">
+              <div>
+                <h3 id="specialties-modal-title" className="modal-title">
+                  Tipos de Peça / Especialidades
+                </h3>
+                <p className="helper-text" style={{ marginTop: 4 }}>
+                  Adicione, renomeie ou remova especialidades usadas nos filtros e cadastros.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                aria-label="Fechar gerenciamento de especialidades"
+                data-testid="close-specialties-modal-btn"
+                onClick={handleCloseSpecialtiesModal}
+              >
+                ✕ Fechar
+              </button>
+            </div>
+
+            {!isRemoveMode && (
+              <>
+                <form
+                  className="specialty-add-bar"
+                  onSubmit={handleAddSpecialty}
+                  data-testid="add-specialty-form"
+                >
+                  <div>
+                    <label htmlFor="new-specialty-input" className="field-label">
+                      Novo tipo de peça ou especialidade
+                    </label>
+                    <input
+                      id="new-specialty-input"
+                      className="text-input"
+                      placeholder="Ex.: Escapamento, Injeção Eletrônica, Radiadores..."
+                      value={newSpecialtyName}
+                      onChange={(event) => setNewSpecialtyName(event.target.value)}
+                    />
+                  </div>
+                  <BotaoDeAcao
+                    label="+ Adicionar Tipo"
+                    type="submit"
+                    variant="primary"
+                    fullWidth={false}
+                    testId="add-specialty-btn"
+                  />
+                </form>
+
+                {specialtiesList.length > 0 && (
+                  <div className="button-row-group" style={{ marginTop: 12, marginBottom: 14 }}>
+                    <BotaoDeAcao
+                      label="Remover Tipo"
+                      variant="danger"
+                      fullWidth={false}
+                      testId="toggle-remove-specialties-btn"
+                      onClick={() => {
+                        setShowManageSpecialties(false);
+                        setRenamingSpecialtyId(null);
+                        setSelectedIdsToRemove([]);
+                        setIsRemoveMode(true);
+                      }}
+                    />
+                    <BotaoDeAcao
+                      label={showManageSpecialties ? 'Fechar Renomeação' : 'Renomear Tipos'}
+                      variant="secondary"
+                      fullWidth={false}
+                      testId="manage-specialties-btn"
+                      onClick={() => {
+                        setShowManageSpecialties((prev) => !prev);
+                        setRenamingSpecialtyId(null);
+                      }}
+                    />
+                  </div>
+                )}
+
+                <div className="specialty-pills-list" data-testid="specialties-clean-list">
+                  {specialtiesList.length === 0 ? (
+                    <p className="helper-text">Nenhum tipo de peça cadastrado ainda.</p>
+                  ) : (
+                    specialtiesList.map((item) => (
+                      <div key={item.id} className="specialty-pill-item">
+                        <span>{item.name}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {showManageSpecialties && specialtiesList.length > 0 && (
+                  <div className="specialty-manage-list" data-testid="all-specialties-manage-list">
+                    {specialtiesList.map((item) => (
+                      <div key={item.id} className="specialty-manage-row">
+                        {renamingSpecialtyId === item.id ? (
+                          <>
+                            <div style={{ flex: '1 1 260px' }}>
+                              <label htmlFor={`rename-spec-${item.id}`} className="field-label">
+                                Novo nome para {item.name}
+                              </label>
+                              <input
+                                id={`rename-spec-${item.id}`}
+                                className="text-input"
+                                value={renamingSpecialtyText}
+                                onChange={(event) => setRenamingSpecialtyText(event.target.value)}
+                              />
+                            </div>
+                            <div className="button-row-group">
+                              <BotaoDeAcao
+                                label="Cancelar"
+                                variant="secondary"
+                                fullWidth={false}
+                                onClick={() => setRenamingSpecialtyId(null)}
+                              />
+                              <BotaoDeAcao
+                                label="Salvar Nome"
+                                variant="primary"
+                                fullWidth={false}
+                                onClick={() => handleRenameSpecialty(item)}
+                              />
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div>
+                              <strong>{item.name}</strong>
+                              {item.linkedSupplierCount > 0 && (
+                                <span className="helper-text tabular-nums">
+                                  {' '}
+                                  • {item.linkedSupplierCount} fornecedor(es)
+                                </span>
+                              )}
+                            </div>
+                            <BotaoDeAcao
+                              label="Renomear"
+                              variant="secondary"
+                              fullWidth={false}
+                              onClick={() => {
+                                setRenamingSpecialtyId(item.id);
+                                setRenamingSpecialtyText(item.name);
+                              }}
+                            />
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+
+            {isRemoveMode && (
+              <div data-testid="remove-specialties-panel">
+                <div className="alert-banner alert-banner--error" style={{ marginBottom: 14 }}>
+                  <span>
+                    Clique nos tipos que deseja remover e depois aperte em{' '}
+                    <strong>Confirmar Remoção</strong>.
+                  </span>
+                </div>
+
+                <div className="chip-row" data-testid="specialties-remove-selection-list">
+                  {specialtiesList.map((item) => {
+                    const selected = selectedIdsToRemove.includes(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="filter-chip"
+                        aria-pressed={selected}
+                        data-testid={`select-remove-specialty-${item.name}`}
+                        style={
+                          selected
+                            ? {
+                                backgroundColor: '#fee2e2',
+                                borderColor: '#dc2626',
+                                color: '#991b1b',
+                                fontWeight: 700
+                              }
+                            : undefined
+                        }
+                        onClick={() => toggleSpecialtyForRemoval(item.id)}
+                      >
+                        {selected ? `✓ ${item.name}` : item.name}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="button-row--split" style={{ marginTop: 18 }}>
+                  <BotaoDeAcao
+                    label="Cancelar"
+                    variant="secondary"
+                    fullWidth={false}
+                    testId="cancel-remove-specialties-btn"
+                    onClick={() => {
+                      setIsRemoveMode(false);
+                      setSelectedIdsToRemove([]);
+                    }}
+                  />
+                  <BotaoDeAcao
+                    label={
+                      selectedIdsToRemove.length > 0
+                        ? `Confirmar Remoção (${selectedIdsToRemove.length})`
+                        : 'Confirmar Remoção'
+                    }
+                    variant="danger"
+                    fullWidth={false}
+                    disabled={selectedIdsToRemove.length === 0}
+                    testId="confirm-remove-specialties-btn"
+                    onClick={requestDeleteSelectedSpecialties}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {confirmState && (
         <JanelaDeConfirmacao
